@@ -172,9 +172,11 @@ small {
   background: var(--accent);
   color: var(--on-accent);
 }
-.button.primary:hover,
-.button.primary:active {
+.button.primary:hover {
   background: var(--accent-hover);
+}
+.button.primary:active {
+  background: var(--accent-press);
 }
 .button.danger {
   border-color: var(--bad);

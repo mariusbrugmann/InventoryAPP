@@ -93,6 +93,7 @@ export interface Palette {
   muted: Rgb;
   accent: Rgb;
   accentHover: Rgb;
+  accentPress: Rgb;
   onAccent: Rgb;
   /** Accent as text or icon ink on any surface. */
   accentText: Rgb;
@@ -117,7 +118,9 @@ export function palette(raw: Rgb, dark: boolean): Palette {
   }
   const onAccent = label(accent);
   // Hover moves away from the label colour, so its contrast only grows.
-  const accentHover = withLightness(accent, toHsl(accent)[2] + (onAccent === WHITE ? -0.06 : 0.06));
+  const away = (by: number) => withLightness(accent, toHsl(accent)[2] + (onAccent === WHITE ? -by : by));
+  const accentHover = away(0.06);
+  const accentPress = away(0.12);
 
   const ink = (c: Rgb) => readable(c, all, 4.5, dark);
   return {
@@ -131,6 +134,7 @@ export function palette(raw: Rgb, dark: boolean): Palette {
     muted: ink(dark ? [150, 150, 166] : [98, 98, 112]),
     accent,
     accentHover,
+    accentPress,
     onAccent,
     accentText: ink(accent),
     ok: ink(dark ? [110, 231, 160] : [16, 108, 50]),
@@ -151,6 +155,7 @@ export function cssVars(p: Palette): Record<string, string> {
     "--muted": toHex(p.muted),
     "--accent": toHex(p.accent),
     "--accent-hover": toHex(p.accentHover),
+    "--accent-press": toHex(p.accentPress),
     "--on-accent": toHex(p.onAccent),
     "--accent-text": toHex(p.accentText),
     "--ok": toHex(p.ok),

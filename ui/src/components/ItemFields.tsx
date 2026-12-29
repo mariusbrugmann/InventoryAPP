@@ -37,7 +37,7 @@ export function ItemFields(p: {
         <Field {...f("low", "Low stock at")} numeric placeholder={String(store.value.default_low_stock_threshold)} />
         <Field {...f("tax", "VAT")} numeric suffix="%" placeholder={formatPercent(store.value.default_tax_rate_bp)} />
       </div>
-      <Field {...f("sku", "Your own item number")} />
+      <Field {...f("sku", "Item number")} placeholder="Made for you if empty" />
     </>
   );
 }

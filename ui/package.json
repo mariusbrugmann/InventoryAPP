@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build && vite build --config vite.phone.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "smoke": "node dev/smoke.mjs"
+    "smoke": "node dev/smoke.mjs && node dev/edges.mjs"
   },
   "dependencies": {
     "@preact/signals": "^2.12.0",

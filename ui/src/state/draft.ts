@@ -59,6 +59,10 @@ export function readDraft(d: Draft, decimals: number): { value: ItemDraft } | { 
   };
 }
 
+/** A typed price means something else once the currency has other decimals, so it is asked for again. */
+export const forDecimals = (kept: { draft: Draft; decimals: number }, decimals: number): Draft =>
+  kept.decimals === decimals ? kept.draft : { ...kept.draft, price: "" };
+
 /** Names the backend uses for a field at fault. */
 export function draftField(backend: string | null): DraftField | null {
   const map: Record<string, DraftField> = { price_minor: "price", tax_rate_bp: "tax", low_stock_threshold: "low" };

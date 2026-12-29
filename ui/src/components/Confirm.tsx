@@ -22,7 +22,7 @@ export function ask(q: Question): Promise<Answer> {
       ...q,
       answer: (a) => {
         open.value = null;
-        resolve(a);
+        setTimeout(() => resolve(a)); // once the dialog is gone, so what comes next can take focus
       },
     };
   });

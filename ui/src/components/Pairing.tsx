@@ -61,7 +61,7 @@ export function Pairing({ onStop }: { onStop?: () => void }) {
       <div class="qr" role="img" aria-label="QR code for the phone" dangerouslySetInnerHTML={{ __html: s.qr_svg }} />
       <div class="pairing-text">
         <p>Point the phone’s camera at the code. The phone must be on the same network as this PC.</p>
-        <p class="note">The first time, the phone warns that the connection is not private. Choose Advanced, then Continue. It is this PC answering.</p>
+        <p class="note">The first time, the phone warns that the connection is not private. That is this PC answering. On iPhone: Show Details, then visit this website. On Android: Advanced, then Proceed.</p>
         <dl>
           <dt>By hand</dt>
           <dd class="address">{new URL(s.url).origin}</dd>

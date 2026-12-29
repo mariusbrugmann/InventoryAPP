@@ -99,6 +99,7 @@ function PhoneButton() {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const tabbing = useRef(false);
   const n = phone.value?.phones.length ?? 0;
   const close = () => {
     setOpen(false);
@@ -124,7 +125,16 @@ function PhoneButton() {
     };
   }, [open]);
   return (
-    <div class="anchor">
+    <div
+      class="anchor"
+      onKeyDown={(e) => (tabbing.current = e.key === "Tab")}
+      onFocusOut={(e) => {
+        // Tab walks out of the panel and closes it. A scan that moves focus does not.
+        const to = e.relatedTarget as Node | null;
+        if (tabbing.current && to && !e.currentTarget.contains(to)) setOpen(false);
+        tabbing.current = false;
+      }}
+    >
       <button ref={button} type="button" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)}>
         <Icon name="phone" />
         {n === 0 ? "Phone" : n === 1 ? "1 phone" : `${n} phones`}

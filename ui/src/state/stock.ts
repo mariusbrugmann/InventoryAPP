@@ -102,8 +102,12 @@ const isOpen = (id: string) => {
   return p?.kind === "item" && p.id === id;
 };
 
-export function showItem(item: Item): void {
+/** The item whose count should take the keyboard, until its pane has done so. */
+export const wantsCount = signal<string | null>(null);
+
+export function showItem(item: Item, toCount = false): void {
   batch(() => {
+    wantsCount.value = toCount ? item.id : null;
     openItem.value = item;
     pane.value = { kind: "item", id: item.id };
     const i = list.indexOf(item.id);
@@ -120,6 +124,7 @@ export function showAdd(barcode = ""): void {
 export function closePane(): void {
   batch(() => {
     pane.value = null;
+    wantsCount.value = null;
     openItem.value = null;
   });
 }

@@ -1,5 +1,5 @@
 import { effect, signal } from "@preact/signals";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ask } from "../components/Confirm";
 import { Button, Outcome, useOutcome } from "../components/controls";
 import { Icon, Mark } from "../components/Icon";
@@ -155,26 +155,38 @@ export function Receipts() {
       </section>
       {r && (
         <aside class="pane" aria-label={`Receipt ${r.number}`}>
-          <ReceiptPane key={r.id} receipt={r} />
+          <ReceiptPane
+            key={r.id}
+            receipt={r}
+            onClose={() => {
+              selected.value = null;
+              box.current?.focus();
+            }}
+          />
         </aside>
       )}
     </main>
   );
 }
 
-function ReceiptPane({ receipt }: { receipt: Receipt }) {
+function ReceiptPane({ receipt, onClose }: { receipt: Receipt; onClose: () => void }) {
   const [layout, setLayout] = useState<ReceiptLayout | null>(null);
   const { outcome, run } = useOutcome();
   useEffect(() => {
     call("receipt_layout", { id: receipt.id }).then(setLayout, (e: unknown) => void run(() => Promise.reject(e)));
   }, [receipt.id, receipt.voided_at]);
+  // Void is gone once it has been used.
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (receipt.voided_at && document.activeElement === document.body) root.current?.querySelector<HTMLElement>(".pane-close")?.focus();
+  }, [receipt.voided_at]);
   return (
-    <div class="till issued">
+    <div class="till issued" ref={root}>
       <h2>
         {receipt.number}
         <small>{receipt.voided_at ? `Voided ${formatWhen(receipt.voided_at)}` : formatWhen(receipt.issued_at)}</small>
       </h2>
-      <Button kind="quiet" class="pane-close" label="Close" onClick={() => (selected.value = null)}>
+      <Button kind="quiet" class="pane-close" label="Close" onClick={onClose}>
         <Icon name="close" />
       </Button>
       <div class="actions">
@@ -217,7 +229,7 @@ function ReceiptPane({ receipt }: { receipt: Receipt }) {
         )}
       </div>
       <Outcome of={outcome} />
-      {receipt.note && <p class="receipt-note">{receipt.note}</p>}
+      {receipt.note && <p class="receipt-note">Note: {receipt.note}</p>}
       <div class="paper-scroll">{layout && <ReceiptPaper layout={layout} />}</div>
     </div>
   );

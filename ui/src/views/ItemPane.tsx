@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ask } from "../components/Confirm";
 import { Button, Outcome, useOutcome } from "../components/controls";
 import { Icon } from "../components/Icon";
@@ -9,12 +9,13 @@ import { call, errorField, errorText, type Item, type StockMovement } from "../i
 import { formatWhen } from "../lib/dates";
 import { parseCount, parseMoney } from "../lib/money";
 import { currency, openSettings, store } from "../state/app";
-import { draftField, draftOf, readDraft, type Draft, type DraftErrors } from "../state/draft";
-import { bump, closePane, itemSaved, liveCount, loadCategories, openItem, refreshStock, setCount } from "../state/stock";
+import { draftField, draftOf, forDecimals, readDraft, type Draft, type DraftErrors } from "../state/draft";
+import { bump, closePane, itemSaved, liveCount, loadCategories, openItem, refreshStock, setCount, wantsCount } from "../state/stock";
+import { useFaultFocus } from "./faults";
 import { guardPane, leavePane } from "./leave";
 
 /** Drafts outlive the pane, so a trip to Sell and back loses nothing. */
-const drafts = new Map<string, Draft>();
+const drafts = new Map<string, { draft: Draft; decimals: number }>();
 
 export function ItemPane() {
   const item = openItem.value;
@@ -24,7 +25,10 @@ export function ItemPane() {
 function Editor({ item }: { item: Item }) {
   const decimals = currency.value.decimals;
   const saved = draftOf(item, decimals);
-  const [draft, setDraft] = useState<Draft>(() => drafts.get(item.id) ?? saved);
+  const [draft, setDraft] = useState<Draft>(() => {
+    const kept = drafts.get(item.id);
+    return kept ? forDecimals(kept, decimals) : saved;
+  });
   const [base, setBase] = useState(saved);
   const [errors, setErrors] = useState<DraftErrors>({});
   const { outcome, run, clear } = useOutcome();
@@ -36,13 +40,35 @@ function Editor({ item }: { item: Item }) {
     if (!dirty) setDraft(saved);
   }
 
-  if (dirty) drafts.set(item.id, draft);
+  const [typedAt, setTypedAt] = useState(decimals);
+  if (typedAt !== decimals) {
+    setTypedAt(decimals);
+    if (dirty) setDraft(forDecimals({ draft, decimals: typedAt }, decimals));
+  }
+
+  if (dirty) drafts.set(item.id, { draft, decimals });
   else drafts.delete(item.id);
+
+  const root = useRef<HTMLDivElement>(null);
+  const showFault = useFaultFocus(root);
+  const countRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (wantsCount.value !== item.id) return;
+    wantsCount.value = null;
+    countRef.current?.focus();
+  }, [wantsCount.value, item.id]);
+  // Save and Discard hide themselves; the keyboard moves on to the first field.
+  useLayoutEffect(() => {
+    if (!dirty && bar.current?.contains(document.activeElement)) nameRef.current?.focus();
+  }, [dirty]);
 
   const save = async (): Promise<boolean> => {
     const read = readDraft(draft, decimals);
     if ("errors" in read) {
       setErrors(read.errors);
+      showFault();
       return false;
     }
     try {
@@ -59,6 +85,7 @@ function Editor({ item }: { item: Item }) {
       const f = draftField(errorField(e));
       if (f) setErrors({ [f]: errorText(e) });
       else await run(() => Promise.reject(e));
+      showFault();
       return false;
     }
   };
@@ -88,7 +115,7 @@ function Editor({ item }: { item: Item }) {
   const live = liveCount(item);
   const lp = store.value.label_printer;
   return (
-    <div class="pane-body">
+    <div class="pane-body" ref={root}>
       <ShelfLabel
         name={draft.name || item.name}
         unit={draft.unit}
@@ -104,7 +131,7 @@ function Editor({ item }: { item: Item }) {
       <div class="pane-scroll">
         <div class="count-line">
           <span>In stock</span>
-          <Stepper value={live.value.value} of={item.name} onBump={(d) => bump(item, d)} onSet={(v) => setCount(item, v)} />
+          <Stepper inputRef={countRef} value={live.value.value} of={item.name} onBump={(d) => bump(item, d)} onSet={(v) => setCount(item, v)} />
         </div>
         {live.error.value && <p class="note bad">{live.error.value}</p>}
 
@@ -120,13 +147,14 @@ function Editor({ item }: { item: Item }) {
           <ItemFields
             draft={draft}
             errors={errors}
+            nameRef={nameRef}
             onInput={(f, v) => {
               setDraft((d) => ({ ...d, [f]: v }));
               if (errors[f]) setErrors(({ [f]: _, ...rest }) => rest);
               clear();
             }}
           />
-          <div class={`save-bar ${dirty ? "" : "hidden"}`}>
+          <div ref={bar} class={`save-bar ${dirty ? "" : "hidden"}`}>
             <Button onClick={discard}>Discard</Button>
             <Button kind="primary" type="submit">
               Save changes
@@ -192,7 +220,7 @@ function PrintLabel({ item }: { item: Item }) {
         </Button>
         <label class="copies">
           <input inputMode="numeric" value={copies} onInput={(e) => setCopies(e.currentTarget.value)} />
-          copies
+          {copies.trim() === "1" ? "copy" : "copies"}
         </label>
       </div>
       <Outcome of={outcome} />

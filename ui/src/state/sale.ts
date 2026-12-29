@@ -1,8 +1,8 @@
 // The sale being rung up. Lives outside the screen, so looking something up loses nothing.
-import { computed, signal } from "@preact/signals";
-import type { Item, PaymentMethod, Receipt } from "../ipc/client";
-import { currency } from "./app";
-import { parseMoney } from "../lib/money";
+import { computed, effect, signal } from "@preact/signals";
+import { call, type Item, type PaymentMethod, type Receipt } from "../ipc/client";
+import { currency, settings } from "./app";
+import { formatPlain, parseMoney } from "../lib/money";
 
 export interface Line {
   item: Item;
@@ -28,6 +28,27 @@ export const total = computed(() =>
     return sum === null || p === null ? null : sum + p * l.quantity;
   }, 0),
 );
+
+/** With other decimals the same text is another price. Untouched prices follow the item, typed ones are asked for again. */
+let decimals: number | null = null;
+effect(() => {
+  const now = settings.value?.currency.decimals ?? null;
+  const before = decimals;
+  decimals = now;
+  if (before === null || now === null || before === now) return;
+  const open = lines.peek();
+  lines.value = open.map((l) => ({ ...l, price: "" }));
+  for (const l of open)
+    if (parseMoney(l.price, before) === l.item.price_minor)
+      void call("item_get", { id: l.item.id }).then(
+        (item) => {
+          lines.value = lines.value.map((x) =>
+            x.item.id === item.id ? { ...x, item, price: x.price || formatPlain(item.price_minor, now) } : x,
+          );
+        },
+        () => {},
+      );
+});
 
 export function addLine(item: Item, price: string): void {
   issued.value = null;

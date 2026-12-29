@@ -40,8 +40,8 @@ export function Stock() {
   /** True once the arrow keys are in use, so + and - mean stock and not text. */
   const onRows = useRef(false);
 
-  const open = async (item: Item) => {
-    if (await canLeavePane()) showItem(item);
+  const open = async (item: Item, toCount = false) => {
+    if (await canLeavePane()) showItem(item, toCount);
   };
   const add = async (barcode = "") => {
     if (await canLeavePane()) showAdd(barcode);
@@ -60,9 +60,11 @@ export function Stock() {
     }
   });
 
+  // Also when a pane closes and takes the focused control with it.
+  const closed = pane.value === null;
   useLayoutEffect(() => {
-    if (!pane.peek()) box.current?.focus();
-  }, []);
+    if (closed && document.activeElement === document.body) box.current?.focus();
+  }, [closed]);
 
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
@@ -100,7 +102,7 @@ export function Stock() {
         const target = item ?? (list.total.value === 1 ? list.at(0) : undefined);
         if (target) {
           e.preventDefault();
-          void open(target);
+          void open(target, true);
         }
       } else if ((e.key === "+" || e.key === "-") && item && (onRows.current || !inSearch) && !scannerTyping()) {
         e.preventDefault();
@@ -232,7 +234,9 @@ function StockRow(p: { item: Item; index: number; selected: boolean; atCursor: b
       <span class="gutter">{p.selected && <Mark size={14} />}</span>
       <div role="gridcell" class="what">
         <button type="button" class="open" tabIndex={-1} onClick={p.onOpen}>
-          <span class="name">{item.name}</span>
+          <span class={`name ${live.error.value || item.brand || item.unit ? "" : "two-lines"}`} title={item.name}>
+            {item.name}
+          </span>
           {live.error.value ? (
             <span class="sub bad" role="alert">
               {live.error.value}
@@ -249,7 +253,7 @@ function StockRow(p: { item: Item; index: number; selected: boolean; atCursor: b
         {word || <span class="sr">In stock</span>}
       </span>
       <div role="gridcell">
-        <Stepper value={n} of={item.name} onBump={(d) => bump(item, d)} onSet={(v) => setCount(item, v)} />
+        <Stepper value={n} of={item.name} tabbable={false} onBump={(d) => bump(item, d)} onSet={(v) => setCount(item, v)} />
       </div>
     </div>
   );

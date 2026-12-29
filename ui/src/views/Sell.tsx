@@ -63,7 +63,7 @@ export function Sell() {
         {lines.value.length ? (
           <ul class="lines" aria-label="Items in this sale">
             {lines.value.map((l) => (
-              <SaleRow key={l.item.id} line={l} />
+              <SaleRow key={l.item.id} line={l} onRemoved={() => box.current?.focus()} />
             ))}
           </ul>
         ) : (
@@ -74,7 +74,7 @@ export function Sell() {
         )}
       </section>
       <aside class="pane" aria-label="Payment">
-        {issued.value ? <Issued receipt={issued.value} onNew={() => box.current?.focus()} /> : <Till />}
+        {issued.value ? <Issued receipt={issued.value} onNew={() => box.current?.focus()} /> : <Till onIssued={() => box.current?.focus()} />}
       </aside>
     </main>
   );
@@ -182,7 +182,7 @@ function ItemSearch(p: {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(item)}
               >
-                <span class="name">
+                <span class="name" title={item.name}>
                   {item.name}
                   {item.unit && <small>{item.unit}</small>}
                 </span>
@@ -197,7 +197,7 @@ function ItemSearch(p: {
   );
 }
 
-function SaleRow({ line }: { line: Line }) {
+function SaleRow({ line, onRemoved }: { line: Line; onRemoved: () => void }) {
   const { item } = line;
   const price = priceOf(line);
   const short = line.quantity > item.quantity;
@@ -205,12 +205,14 @@ function SaleRow({ line }: { line: Line }) {
   return (
     <li class={`sale-row ${lastLine.value === item.id ? "latest" : ""}`}>
       <div class="what">
-        <span class="name">{item.name}</span>
+        <span class="name" title={item.name}>
+          {item.name}
+        </span>
         {price === null ? (
           <span class="sub bad">Type a price like {formatPlain(1895, c.decimals)}</span>
         ) : short ? (
           <span class="sub warn">
-            {item.quantity > 0 ? `Only ${formatCount(item.quantity)} in stock.` : "None in stock."} You can still sell it.
+            {item.quantity > 0 ? `Only ${formatCount(item.quantity)} in stock` : "None in stock, can still be sold"}
           </span>
         ) : (
           <span class="sub">{[item.brand, item.unit].filter(Boolean).join(", ") || "\u00a0"}</span>
@@ -234,14 +236,14 @@ function SaleRow({ line }: { line: Line }) {
         onSet={(v) => changeLine(item.id, { quantity: v })}
       />
       <span class="price">{price === null ? "" : formatPlain(price * line.quantity, c.decimals)}</span>
-      <Button kind="quiet" label={`Remove ${item.name}`} onClick={() => removeLine(item.id)}>
+      <Button kind="quiet" label={`Remove ${item.name}`} onClick={() => (removeLine(item.id), onRemoved())}>
         <Icon name="close" />
       </Button>
     </li>
   );
 }
 
-function Till() {
+function Till({ onIssued }: { onIssued: () => void }) {
   const { outcome, run } = useOutcome();
   const issue = () =>
     run(async () => {
@@ -252,6 +254,7 @@ function Till() {
       });
       clearSale();
       issued.value = receipt;
+      onIssued();
       refreshStock();
       void receipts.reload(true);
       return null;
@@ -288,10 +291,11 @@ function Till() {
         <span>{n === 0 ? "Total" : `Total for ${formatCount(n)} ${n === 1 ? "item" : "items"}`}</span>
         <strong aria-live="polite">{total.value === null ? "Check the prices" : formatMoney(total.value, currency.value)}</strong>
       </div>
+      {/* Above the button, so the button stays under the pointer. */}
+      <Outcome of={outcome} />
       <Button kind="primary" class="big" disabled={!ready} busyLabel="Issuing receipt" onClick={guarded} title="Ctrl+Enter">
         Issue receipt
       </Button>
-      <Outcome of={outcome} />
     </div>
   );
 }
@@ -299,10 +303,12 @@ function Till() {
 function Issued({ receipt, onNew }: { receipt: Receipt; onNew: () => void }) {
   const [layout, setLayout] = useState<ReceiptLayout | null>(null);
   const { outcome, run } = useOutcome();
+  const [printed, setPrinted] = useState(false);
   const hasPrinter = store.value.receipt_printer !== null;
   const print = () =>
     run(async () => {
       await call("receipt_print", { id: receipt.id });
+      setPrinted(true);
       return "Receipt printed";
     });
   useEffect(() => {
@@ -327,7 +333,7 @@ function Issued({ receipt, onNew }: { receipt: Receipt; onNew: () => void }) {
         </Button>
         {hasPrinter ? (
           <Button busyLabel="Printing" onClick={print}>
-            {store.value.auto_print ? "Print again" : "Print"}
+            {printed ? "Print again" : "Print"}
           </Button>
         ) : (
           <Button onClick={() => openSettings("printers")}>Set up printer</Button>

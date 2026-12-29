@@ -161,7 +161,7 @@ function layout(r: Receipt, t: ReceiptTemplate): Commands["receipt_layout"]["ret
   const row = (left: string, right: string, bold = false, large = false): LayoutBlock => ({ type: "row", left, right, bold, large });
   const b: LayoutBlock[] = [];
   if (t.show_logo && t.logo) b.push({ type: "logo", data_url: t.logo });
-  b.push(text(t.title || settings.store_name, "center", true, true));
+  b.push(text(t.title || settings.store_name, "center", true));
   for (const l of t.header.split("\n").filter(Boolean)) b.push(text(l, "center"));
   b.push({ type: "space" });
   if (r.voided_at) b.push(text("VOID", "center", true, true));
@@ -197,6 +197,8 @@ const handlers: Handlers = {
     return settings;
   },
   settings_update: ({ clear_label_printer, clear_receipt_printer, ...p }) => {
+    const by = p.currency ? p.currency.decimals - settings.currency.decimals : 0;
+    if (by) items.forEach((i) => (i.price_minor = Math.round(i.price_minor * 10 ** by)));
     settings = { ...settings, ...p };
     if (clear_label_printer) settings.label_printer = null;
     if (clear_receipt_printer) settings.receipt_printer = null;

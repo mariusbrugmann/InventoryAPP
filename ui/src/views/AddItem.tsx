@@ -7,9 +7,10 @@ import { call, errorField, errorText, type Item, type LookupResult } from "../ip
 import { fillUntouched } from "../lib/fill";
 import { formatCount, parseCount, parseMoney } from "../lib/money";
 import { currency, openSettings, say, store } from "../state/app";
-import { draftField, emptyDraft, readDraft, type Draft, type DraftErrors, type DraftField } from "../state/draft";
+import { draftField, emptyDraft, forDecimals, readDraft, type Draft, type DraftErrors, type DraftField } from "../state/draft";
 import { useScans } from "../state/scans";
 import { bump, liveCount, refreshStock, showAdd, showItem } from "../state/stock";
+import { useFaultFocus } from "./faults";
 import { guardPane, leavePane } from "./leave";
 
 type Lookup =
@@ -20,11 +21,12 @@ type Lookup =
   | { state: "error"; message: string };
 
 /** Kept outside the component, so a trip to Sell and back loses nothing. */
-let kept: { key: string; draft: Draft; touched: Set<DraftField>; quantity: string } | null = null;
+let kept: { key: string; draft: Draft; decimals: number; touched: Set<DraftField>; quantity: string } | null = null;
 
 export function AddItem({ barcode }: { barcode: string }) {
+  const decimals = currency.value.decimals;
   const start = kept?.key === barcode ? kept : null;
-  const [draft, setDraft] = useState<Draft>(start?.draft ?? { ...emptyDraft, barcode });
+  const [draft, setDraft] = useState<Draft>(start ? forDecimals(start, decimals) : { ...emptyDraft, barcode });
   const [quantity, setQuantity] = useState(start?.quantity ?? "1");
   const [filled, setFilled] = useState<ReadonlySet<DraftField>>(new Set());
   const [errors, setErrors] = useState<DraftErrors & { quantity?: string; form?: string }>({});
@@ -36,10 +38,11 @@ export function AddItem({ barcode }: { barcode: string }) {
   const barcodeRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const priceRef = useRef<HTMLInputElement>(null);
-  const decimals = currency.value.decimals;
+  const root = useRef<HTMLDivElement>(null);
+  const showFault = useFaultFocus(root);
 
   const clean = touched.current.size === 0;
-  kept = clean ? null : { key: barcode, draft, touched: touched.current, quantity };
+  kept = clean ? null : { key: barcode, draft, decimals, touched: touched.current, quantity };
 
   const draftNow = useRef(draft);
   draftNow.current = draft;
@@ -103,6 +106,7 @@ export function AddItem({ barcode }: { barcode: string }) {
     };
     if ("errors" in read || count === null || count < 0) {
       setErrors(problems);
+      showFault();
       return false;
     }
     setSaving(true);
@@ -114,11 +118,12 @@ export function AddItem({ barcode }: { barcode: string }) {
       if (another) {
         say(`${item.name} added`);
         showAdd();
-      } else showItem(item);
+      } else showItem(item, true);
       return true;
     } catch (e) {
       const f = draftField(errorField(e));
       setErrors(f ? { [f]: errorText(e) } : { form: errorText(e) });
+      showFault();
       return false;
     } finally {
       setSaving(false);
@@ -146,7 +151,7 @@ export function AddItem({ barcode }: { barcode: string }) {
   }, []);
 
   return (
-    <div class="pane-body">
+    <div class="pane-body" ref={root}>
       <ShelfLabel
         name={draft.name}
         unit={draft.unit}
@@ -257,7 +262,7 @@ function LookupNote({ lookup, onRetry, onDone }: { lookup: Lookup; onRetry: () =
             onClick={() => {
               bump(item, extra ?? 0, "restock");
               onDone();
-              showItem(item);
+              showItem(item, true);
             }}
           >
             Add to stock
@@ -265,7 +270,7 @@ function LookupNote({ lookup, onRetry, onDone }: { lookup: Lookup; onRetry: () =
           <Button
             onClick={() => {
               onDone();
-              showItem(item);
+              showItem(item, true);
             }}
           >
             Open it

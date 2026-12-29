@@ -2,59 +2,7 @@
 //   npm run fixture   then   node dev/smoke.mjs
 //   BASE=http://127.0.0.1:4790 node dev/smoke.mjs     against a dev host with an empty data folder
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright");
-
-const BASE = process.env.BASE ?? "http://127.0.0.1:4791";
-const REAL = Boolean(process.env.BASE);
-const post = async (path, body) => (await fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
-const ipc = (name, args = {}) => post(`/ipc/${name}`, args);
-const list = (over = {}) => ipc("inventory_list", { filter: "all", search: "", category: null, sort: "name", limit: 100, offset: 0, ...over });
-
-const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-page.setDefaultTimeout(5000);
-const errors = [];
-page.on("pageerror", (e) => errors.push(e.stack));
-const outside = [];
-page.on("request", (r) => !r.url().startsWith(BASE) && !/^(data|blob):/.test(r.url()) && outside.push(r.url()));
-
-const only = process.env.ONLY;
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  if (only && !name.includes(only)) return;
-  try {
-    await fn();
-    passed++;
-    console.log("ok  ", name);
-  } catch (e) {
-    failed++;
-    console.log("FAIL", name, "\n    ", String(e.stack ?? e).split("\n").slice(0, 7).join("\n     "));
-    mkdirSync("/tmp/smoke", { recursive: true });
-    await page.screenshot({ path: `/tmp/smoke/${name.replace(/\W+/g, "-")}.png` });
-    await browser.close(); // the steps build on each other
-    process.exit(1);
-  }
-}
-const until = async (what, fn) => {
-  for (let i = 0; i < 40; i++) {
-    if (await fn()) return;
-    await page.waitForTimeout(100);
-  }
-  throw new Error(`never happened: ${what}`);
-};
-const nav = (t) => page.locator(".topbar").getByRole("button", { name: t, exact: true }).click();
-const human = (text) => page.keyboard.type(text, { delay: 100 });
-const scan = async (code, end = "Enter") => {
-  for (const c of code) await page.keyboard.press(c);
-  await page.keyboard.press(end);
-};
-const row = (name) => page.locator(".stock-row", { has: page.getByText(name, { exact: true }) });
-const count = (name) => row(name).getByRole("textbox").inputValue();
-const searchBox = () => page.getByRole("combobox").first();
-const focusIsSearch = () => page.evaluate(() => document.activeElement?.getAttribute("type") === "search");
+import { BASE, REAL, browser, check, count, done, focusIsSearch, human, ipc, list, nav, page, post, row, scan, searchBox, until } from "./browser.mjs";
 
 if (!REAL) await post("/fixture/reset", { setup: false, items: 0, printer: false });
 await page.goto(BASE);
@@ -81,7 +29,12 @@ await check("setup: keyboard only, Back keeps what was typed", async () => {
   await page.getByRole("heading", { name: "running low" }).waitFor();
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "Printer and phone" }).waitFor();
-  await page.keyboard.press("Enter");
+  await page.getByText("I have a receipt printer").click();
+  await page.getByRole("button", { name: "Open the shop" }).click();
+  await page.getByText("Choose a printer first, or turn the printer off").waitFor();
+  assert.equal((await ipc("boot")).settings.setup_complete, false);
+  await page.getByText("I have a receipt printer").click();
+  await page.getByRole("button", { name: "Open the shop" }).click();
   await page.getByRole("heading", { name: "Nothing in stock yet" }).waitFor();
   const { settings } = await ipc("boot");
   assert.equal(settings.store_name, "Hjørnet");
@@ -386,10 +339,4 @@ if (!REAL) {
   });
 }
 
-await check("no page errors, nothing fetched from outside", () => {
-  assert.deepEqual(errors, []);
-  assert.deepEqual(outside, []);
-});
-await browser.close();
-console.log(`${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+await done();

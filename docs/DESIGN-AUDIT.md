@@ -2,6 +2,12 @@
 
 Audited 29 December 2026 at commit `c83a25b`. Three audits in one list: `unslop`, `make-interfaces-feel-better` (below: "feel-better", full mode) and `frontend-design`.
 
+## Outcome
+
+Written before the fixes. Since then every high, medium and low item is fixed, with two exceptions:
+M7 is kept on purpose (continental separators for every currency), and M5's wording has not been
+checked on real phones. `ui/dev/edges.mjs` checks most of the fixes.
+
 ## Verdict
 
 **Block until the high items are fixed.** The look is right and needs no redesign. The shelf label and the receipt carry the character, everything around them is quiet, and unslop finds no slop signs. Text contrast holds in all six theme and accent combinations measured.

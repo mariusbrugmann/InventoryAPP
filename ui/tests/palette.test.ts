@@ -22,6 +22,7 @@ describe("palette", () => {
         expect(contrast(p.accent, p.bg), `${at} fill`).toBeGreaterThanOrEqual(2.9);
         expect(contrast(p.onAccent, p.accent), `${at} label`).toBeGreaterThanOrEqual(4.5);
         expect(contrast(p.onAccent, p.accentHover), `${at} hover label`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.onAccent, p.accentPress), `${at} pressed label`).toBeGreaterThanOrEqual(4.5);
         for (const s of [p.bg, p.surface, p.raised]) {
           expect(contrast(p.text, s), `${at} text`).toBeGreaterThanOrEqual(9);
           for (const k of ["muted", "accentText", "ok", "warn", "bad"] as const)

@@ -2,6 +2,19 @@ import { useState } from "preact/hooks";
 import { formatCount, parseCount } from "../lib/money";
 import { Icon } from "./Icon";
 
+/** Selects now, and again once the new text is drawn and the mouse button is up, unless typing or Tab came first. */
+function selectSoon(el: HTMLInputElement): void {
+  let typed = false;
+  const stop = () => (typed = true);
+  el.select();
+  el.addEventListener("keydown", stop, { once: true });
+  requestAnimationFrame(() => {
+    el.removeEventListener("keydown", stop);
+    // select() takes focus back when it has moved on.
+    if (!typed && document.activeElement === el) el.select();
+  });
+}
+
 /** A count with - and +. Typing over the number sets it. */
 export function Stepper(p: {
   value: number;
@@ -10,46 +23,56 @@ export function Stepper(p: {
   min?: number;
   onBump: (delta: number) => void;
   onSet: (value: number) => void;
+  /** False in long lists, where Tab should pass by. */
+  tabbable?: boolean;
+  inputRef?: { current: HTMLInputElement | null };
 }) {
   const [typed, setTyped] = useState<string | null>(null);
-  const commit = () => {
-    if (typed === null) return;
+  const tab = p.tabbable === false ? -1 : undefined;
+  /** False when what was typed is not a count to use. */
+  const commit = (): boolean => {
+    if (typed === null) return true;
     const n = parseCount(typed);
     setTyped(null);
-    if (n !== null && n !== p.value && (p.min === undefined || n >= p.min)) p.onSet(n);
+    if (n === null || (p.min !== undefined && n < p.min)) return false;
+    if (n !== p.value) p.onSet(n);
+    return true;
   };
   return (
     <div class="stepper" role="group" aria-label={`Count of ${p.of}`}>
-      <button type="button" aria-label="One less" disabled={p.min !== undefined && p.value <= p.min} onClick={() => p.onBump(-1)}>
+      <button type="button" tabIndex={tab} aria-label="One less" disabled={p.min !== undefined && p.value <= p.min} onClick={() => p.onBump(-1)}>
         <Icon name="minus" />
       </button>
       <input
+        ref={p.inputRef}
+        tabIndex={tab}
         inputMode="numeric"
         aria-label={`Count of ${p.of}`}
         value={typed ?? formatCount(p.value)}
         class={typed === null && p.value < 0 ? "bad" : ""}
         onFocus={(e) => {
           setTyped(String(p.value));
-          const el = e.currentTarget;
-          requestAnimationFrame(() => el.select());
+          selectSoon(e.currentTarget);
         }}
         onInput={(e) => setTyped(e.currentTarget.value)}
-        onBlur={commit}
+        onBlur={() => void commit()}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
+            const usable = commit();
+            // Ctrl+Enter goes on to the screen, which now sees the new number.
+            if (!e.ctrlKey || !usable) e.stopPropagation();
+            selectSoon(e.currentTarget);
+          } else if (e.key === "Escape" && typed !== null && typed !== String(p.value)) {
+            // The first Esc takes back what was typed; the next one means the screen.
+            e.preventDefault();
             e.stopPropagation();
-            commit();
-            e.currentTarget.select();
-          } else if (e.key === "Escape") {
-            e.stopPropagation();
-            setTyped(null);
-            const el = e.currentTarget;
-            requestAnimationFrame(() => el.blur());
+            setTyped(String(p.value));
+            selectSoon(e.currentTarget);
           }
         }}
       />
-      <button type="button" aria-label="One more" onClick={() => p.onBump(1)}>
+      <button type="button" tabIndex={tab} aria-label="One more" onClick={() => p.onBump(1)}>
         <Icon name="plus" />
       </button>
     </div>

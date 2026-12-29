@@ -112,7 +112,11 @@ export function Setup() {
       const n = parseCount(low);
       if (n === null || n < 0) return fail("low", "Type a whole number, 0 or more");
     }
-    if (step === "devices") return finish();
+    if (step === "devices") {
+      const wanted = printerOpen ? readConnection(printer) : null;
+      if (wanted && "missing" in wanted) return fail("printer", `${wanted.missing}, or turn the printer off`);
+      return finish();
+    }
     setStep(steps[at + 1] as Step);
   };
 
@@ -174,7 +178,7 @@ export function Setup() {
                     type="password"
                     value={token}
                     error={err("token")}
-                    hint="Shown on the server when it was installed."
+                    hint="The server prints it when it starts."
                     onInput={(v) => (setToken(v), setInfo(null), setError(null))}
                   />
                   <div class="test-line">
@@ -238,10 +242,10 @@ export function Setup() {
               <h1>Printer and phone</h1>
               <p class="lead">Both are optional. You can set them up any time in Settings.</p>
               <div class="device">
-                <Switch label="I have a receipt printer" checked={printerOpen} onChange={setPrinterOpen} />
+                <Switch label="I have a receipt printer" checked={printerOpen} onChange={(v) => (setPrinterOpen(v), setError(null))} />
                 {printerOpen && (
                   <div class="fields">
-                    <ConnectionFields value={printer} onChange={setPrinter} />
+                    <ConnectionFields value={printer} onChange={(v) => (setPrinter(v), setError(null))} />
                     <Switch label="Cut the paper after each receipt" checked={cut} onChange={setCut} />
                     <Switch label="Open the cash drawer" checked={drawer} onChange={setDrawer} />
                     <TestPrint read={() => readConnection(printer)} cut={cut} drawer={drawer} />
@@ -264,9 +268,9 @@ export function Setup() {
           <Button kind="primary" type="submit" busy={busy}>
             {step === "devices" ? "Open the shop" : step === "where" && joining ? `Join ${joining}` : "Continue"}
           </Button>
-          {err("finish") && (
+          {(err("finish") ?? err("printer")) && (
             <p class="note bad" role="alert">
-              {err("finish")}
+              {err("finish") ?? err("printer")}
             </p>
           )}
         </footer>
@@ -284,15 +288,15 @@ function SetupReceipt({ name, currency, vat }: { name: string; currency: Currenc
   const row = (left: string, minor: number): LayoutBlock => ({ type: "row", left, right: formatPlain(amount(minor), currency.decimals), bold: false, large: false });
   const bp = vat === null ? null : parsePercent(vat);
   const blocks: LayoutBlock[] = [
-    { type: "text", text: name.trim() || "Your shop", align: "center", bold: true, large: true },
-    { type: "space" },
+    { type: "text", text: name.trim() || "Your shop", align: "center", bold: true, large: false },
     { type: "rule" },
     row("Rolled oats 1 kg", 1895),
     row("Dark roast coffee 500 g", 6400),
     row("Matches", 500),
     { type: "rule" },
     { type: "row", left: "Total", right: formatMoney(amount(8795), currency), bold: true, large: true },
-    ...(bp ? [{ type: "text", text: `Prices include ${formatPercent(bp)}% VAT`, align: "left", bold: false, large: false } as const] : []),
+    // An example at the usual rate. Other rates are worked out by the backend, on real receipts.
+    ...(bp ? [{ ...row(`VAT ${formatPercent(bp)}%`, 1759), ...(bp !== 2500 && { right: "" }) }] : []),
   ];
   return <ReceiptPaper layout={{ columns: 32, blocks }} />;
 }

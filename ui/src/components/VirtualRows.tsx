@@ -60,7 +60,7 @@ export function VirtualRows<T extends { id: string }>(p: {
     );
   }
   return (
-    <div class="scroll" ref={box} onScroll={measure} onClick={p.onClick}>
+    <div class="scroll" ref={box} tabIndex={-1} onScroll={measure} onClick={p.onClick}>
       <div role="grid" id={p.id} aria-label={p.label} aria-rowcount={total} style={{ height: `${total * p.rowHeight}px` }} class="virtual">
         {rows}
       </div>

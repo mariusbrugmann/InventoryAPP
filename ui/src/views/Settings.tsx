@@ -6,13 +6,16 @@ import { CurrencyFields, currencyProblem } from "../components/CurrencyFields";
 import { Pairing } from "../components/Pairing";
 import { ConnectionFields, connectionDraft, readConnection } from "../components/PrinterForm";
 import { ReceiptPaper } from "../components/ReceiptPaper";
-import { call, errorText, type ExportKind, type LabelLanguage, type PaperWidth, type ReceiptLayout, type ReceiptTemplate, type ServerInfo, type SyncStatus } from "../ipc/client";
+import { call, errorText, type ExportKind, type LabelLanguage, type LabelPrinter, type PaperWidth, type ReceiptLayout, type ReceiptPrinter, type ReceiptTemplate, type ServerInfo, type SyncStatus } from "../ipc/client";
+import { currencyHint, decimalsQuestion } from "../lib/currencyChange";
 import { formatWhen } from "../lib/dates";
 import { logoFromFile } from "../lib/logo";
 import { formatPercent, parseCount, parsePercent } from "../lib/money";
 import { boot, patchSettings, settings, settingsSection, store, sync, version, type SettingsSection } from "../state/app";
+import { forgetEdits, keptForm, type KeptForm } from "../state/kept";
 import { useScans } from "../state/scans";
 import { refreshStock } from "../state/stock";
+import { receipts } from "./Receipts";
 import { TestPrint } from "./Setup";
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
@@ -26,6 +29,44 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "backup", label: "Backup and export" },
 ];
 
+const shopForm = keptForm(() => {
+  const s = store.value;
+  return {
+    name: s.store_name,
+    till: s.device_name,
+    currency: s.currency,
+    vat: formatPercent(s.default_tax_rate_bp),
+    low: String(s.default_low_stock_threshold),
+  };
+});
+const receiptForm = keptForm<ReceiptTemplate>(() => store.value.template);
+const receiptPrinterOf = (p: ReceiptPrinter | null) => ({
+  connection: connectionDraft(p?.connection),
+  cut: p?.cut ?? true,
+  drawer: p?.open_drawer ?? false,
+});
+const receiptPrinterForm = keptForm(() => receiptPrinterOf(store.value.receipt_printer));
+const labelPrinterOf = (p: LabelPrinter | null) => ({
+  connection: connectionDraft(p?.connection),
+  language: p?.language ?? ("zpl" as LabelLanguage),
+  w: String(p?.width_mm ?? 50),
+  h: String(p?.height_mm ?? 30),
+});
+const labelPrinterForm = keptForm(() => labelPrinterOf(store.value.label_printer));
+const serverForm = keptForm(() => ({ url: "", token: "" }));
+
+const FORMS: Partial<Record<SettingsSection, Array<{ readonly dirty: boolean }>>> = {
+  store: [shopForm],
+  receipt: [receiptForm],
+  printers: [receiptPrinterForm, labelPrinterForm],
+};
+const unsaved = (id: SettingsSection) => FORMS[id]?.some((f) => f.dirty) ?? false;
+
+/** Beside Save while there is something to save. */
+function Discard<T>({ form, onDone }: { form: KeptForm<T>; onDone: () => void }) {
+  return form.dirty ? <Button onClick={() => (form.forget(), onDone())}>Discard</Button> : null;
+}
+
 export function Settings() {
   const open = settingsSection.value;
   useScans(() => {});
@@ -36,6 +77,7 @@ export function Settings() {
         {SECTIONS.map((s) => (
           <button key={s.id} type="button" aria-current={open === s.id ? "page" : undefined} onClick={() => (settingsSection.value = s.id)}>
             {s.label}
+            {unsaved(s.id) && <small>Unsaved</small>}
           </button>
         ))}
         <p>Version {version.value}</p>
@@ -61,13 +103,11 @@ const VIEWS: Record<SettingsSection, () => ComponentChildren> = {
 
 function Shop() {
   const s = store.value;
-  const [name, setName] = useState(s.store_name);
-  const [till, setTill] = useState(s.device_name);
-  const [currency, setCurrency] = useState(s.currency);
-  const [vat, setVat] = useState(formatPercent(s.default_tax_rate_bp));
-  const [low, setLow] = useState(String(s.default_low_stock_threshold));
-  const { outcome, run, fail } = useOutcome();
-  const save = () => {
+  const { name, till, currency, vat, low } = shopForm.value;
+  const [round, setRound] = useState(0);
+  const { outcome, run, fail, clear } = useOutcome();
+  const set = (change: Partial<typeof shopForm.value>) => (shopForm.set(change), clear());
+  const save = async () => {
     const tax = parsePercent(vat);
     const n = parseCount(low);
     if (!name.trim()) return fail("The shop needs a name");
@@ -75,6 +115,8 @@ function Shop() {
     if (wrong) return fail(wrong);
     if (tax === null) return fail("The VAT rate is a percentage from 0 to 100");
     if (n === null || n < 0) return fail("Low stock is a whole number, 0 or more");
+    const question = decimalsQuestion(s.currency, currency);
+    if (question && (await ask(question)) !== "confirm") return;
     return run(async () => {
       await patchSettings({
         store_name: name.trim(),
@@ -83,28 +125,33 @@ function Shop() {
         default_tax_rate_bp: tax,
         default_low_stock_threshold: n,
       });
+      shopForm.forget();
       refreshStock();
+      void receipts.reload();
       return "Saved";
     });
   };
+  const hint = currencyHint(s.currency, currency);
   return (
     <form class="fields" onSubmit={(e) => (e.preventDefault(), void save())}>
-      <Field label="Shop name" value={name} onInput={setName} maxLength={60} />
-      <CurrencyFields value={currency} onChange={setCurrency} />
+      <Field label="Shop name" value={name} onInput={(name) => set({ name })} maxLength={60} />
+      <CurrencyFields key={round} value={currency} onChange={(currency) => set({ currency })} />
+      {hint && <p class="note">{hint}</p>}
       <div class="pair">
-        <Field label="Usual VAT rate" numeric suffix="%" value={vat} onInput={setVat} />
-        <Field label="Low stock at" numeric value={low} onInput={setLow} />
+        <Field label="Usual VAT rate" numeric suffix="%" value={vat} onInput={(vat) => set({ vat })} />
+        <Field label="Low stock at" numeric value={low} onInput={(low) => set({ low })} />
       </div>
       <Field
         label="Name of this till"
         value={till}
-        onInput={setTill}
+        onInput={(till) => set({ till })}
         hint={`Shown in the stock history. Receipts from this till start with ${s.register_code}.`}
       />
       <div class="test-line">
         <Button kind="primary" type="submit">
           Save
         </Button>
+        <Discard form={shopForm} onDone={() => (setRound(round + 1), clear())} />
         <Outcome of={outcome} />
       </div>
     </form>
@@ -121,15 +168,16 @@ const TOGGLES: Array<{ key: keyof ReceiptTemplate & `show_${string}`; label: str
 ];
 
 function ReceiptEditor() {
-  const [t, setT] = useState<ReceiptTemplate>(store.value.template);
+  const t = receiptForm.value;
+  const key = JSON.stringify(t);
   const [layout, setLayout] = useState<ReceiptLayout | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [logoError, setLogoError] = useState<string | null>(null);
   const { outcome, run, clear } = useOutcome();
   const file = useRef<HTMLInputElement>(null);
-  const dirty = JSON.stringify(t) !== JSON.stringify(store.value.template);
+  const dirty = receiptForm.dirty;
   const set = (change: Partial<ReceiptTemplate>) => {
-    setT((old) => ({ ...old, ...change }));
+    receiptForm.set(change);
     clear();
   };
 
@@ -150,7 +198,7 @@ function ReceiptEditor() {
       current = false;
       clearTimeout(timer);
     };
-  }, [t]);
+  }, [key]);
 
   return (
     <div class="editor">
@@ -160,6 +208,7 @@ function ReceiptEditor() {
           e.preventDefault();
           void run(async () => {
             await patchSettings({ template: t });
+            receiptForm.forget();
             return "Saved";
           });
         }}
@@ -211,7 +260,7 @@ function ReceiptEditor() {
           <Button kind="primary" type="submit" disabled={!dirty}>
             Save receipt
           </Button>
-          {dirty && <Button onClick={() => (setT(store.value.template), clear())}>Discard</Button>}
+          <Discard form={receiptForm} onDone={clear} />
           <Outcome of={outcome} />
         </div>
       </form>
@@ -234,16 +283,15 @@ function Printers() {
 
 function ReceiptPrinterForm() {
   const p = store.value.receipt_printer;
-  const [c, setC] = useState(connectionDraft(p?.connection));
-  const [cut, setCut] = useState(p?.cut ?? true);
-  const [drawer, setDrawer] = useState(p?.open_drawer ?? false);
-  const { outcome, run, fail } = useOutcome();
+  const { connection: c, cut, drawer } = receiptPrinterForm.value;
+  const { outcome, run, fail, clear } = useOutcome();
+  const set = (change: Partial<typeof receiptPrinterForm.value>) => (receiptPrinterForm.set(change), clear());
   return (
     <section class="fields">
       <h2>Receipt printer</h2>
-      <ConnectionFields value={c} onChange={setC} />
-      <Switch label="Cut the paper after each receipt" checked={cut} onChange={setCut} />
-      <Switch label="Open the cash drawer" checked={drawer} onChange={setDrawer} />
+      <ConnectionFields value={c} onChange={(connection) => set({ connection })} />
+      <Switch label="Cut the paper after each receipt" checked={cut} onChange={(cut) => set({ cut })} />
+      <Switch label="Open the cash drawer" checked={drawer} onChange={(drawer) => set({ drawer })} />
       <TestPrint read={() => readConnection(c)} cut={cut} drawer={drawer} />
       <div class="test-line">
         <Button
@@ -253,18 +301,20 @@ function ReceiptPrinterForm() {
             if ("missing" in read) return fail(read.missing);
             return run(async () => {
               await patchSettings({ receipt_printer: { connection: read.value, cut, open_drawer: drawer } });
+              receiptPrinterForm.forget();
               return "Receipt printer saved";
             });
           }}
         >
           Save receipt printer
         </Button>
+        <Discard form={receiptPrinterForm} onDone={clear} />
         {p && (
           <Button
             onClick={() =>
               run(async () => {
                 await patchSettings({ clear_receipt_printer: true });
-                setC(connectionDraft(null));
+                receiptPrinterForm.forget();
                 return "Receipt printer removed";
               })
             }
@@ -295,15 +345,13 @@ function AutoPrint() {
 
 function LabelPrinterForm() {
   const p = store.value.label_printer;
-  const [c, setC] = useState(connectionDraft(p?.connection));
-  const [language, setLanguage] = useState<LabelLanguage>(p?.language ?? "zpl");
-  const [w, setW] = useState(String(p?.width_mm ?? 50));
-  const [h, setH] = useState(String(p?.height_mm ?? 30));
-  const { outcome, run, fail } = useOutcome();
+  const { connection: c, language, w, h } = labelPrinterForm.value;
+  const { outcome, run, fail, clear } = useOutcome();
+  const set = (change: Partial<typeof labelPrinterForm.value>) => (labelPrinterForm.set(change), clear());
   return (
     <section class="fields">
       <h2>Label printer</h2>
-      <ConnectionFields value={c} onChange={setC} />
+      <ConnectionFields value={c} onChange={(connection) => set({ connection })} />
       <Select
         label="Kind of printer"
         value={language}
@@ -311,11 +359,11 @@ function LabelPrinterForm() {
           { value: "zpl", label: "Label printer (ZPL, like Zebra)" },
           { value: "esc_pos", label: "Receipt printer with label paper (ESC/POS)" },
         ]}
-        onChange={setLanguage}
+        onChange={(language) => set({ language })}
       />
       <div class="pair">
-        <Field label="Label width" numeric suffix="mm" value={w} onInput={setW} />
-        <Field label="Label height" numeric suffix="mm" value={h} onInput={setH} />
+        <Field label="Label width" numeric suffix="mm" value={w} onInput={(w) => set({ w })} />
+        <Field label="Label height" numeric suffix="mm" value={h} onInput={(h) => set({ h })} />
       </div>
       <div class="test-line">
         <Button
@@ -328,18 +376,20 @@ function LabelPrinterForm() {
             if (!width_mm || !height_mm || width_mm < 15 || height_mm < 10) return fail("Measure the label in millimetres, like 50 by 30");
             return run(async () => {
               await patchSettings({ label_printer: { connection: read.value, language, width_mm, height_mm } });
+              labelPrinterForm.forget();
               return "Label printer saved. Print a label from any item in Stock.";
             });
           }}
         >
           Save label printer
         </Button>
+        <Discard form={labelPrinterForm} onDone={clear} />
         {p && (
           <Button
             onClick={() =>
               run(async () => {
                 await patchSettings({ clear_label_printer: true });
-                setC(connectionDraft(null));
+                labelPrinterForm.forget();
                 return "Label printer removed";
               })
             }
@@ -403,8 +453,7 @@ export function syncSentence(s: SyncStatus | null): string {
 
 function Server() {
   const s = store.value;
-  const [url, setUrl] = useState("");
-  const [token, setToken] = useState("");
+  const { url, token } = serverForm.value;
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const { outcome, run, clear } = useOutcome();
   useEffect(() => {
@@ -472,14 +521,15 @@ function Server() {
             return null;
           }
           settings.value = await call("server_connect", args());
+          forgetEdits();
           refreshStock();
           return null;
         });
       }}
     >
       <p class="lead">Your stock is on this PC only. Connect to a server to share it between tills.</p>
-      <Field label="Server address" placeholder="http://192.168.1.20:4780" value={url} onInput={(v) => (setUrl(v), changed())} />
-      <Field label="Access token" type="password" value={token} onInput={(v) => (setToken(v), changed())} hint="Shown on the server when it was installed." />
+      <Field label="Server address" placeholder="http://192.168.1.20:4780" value={url} onInput={(v) => (serverForm.set({ url: v }), changed())} />
+      <Field label="Access token" type="password" value={token} onInput={(v) => (serverForm.set({ token: v }), changed())} hint="The server prints it when it starts." />
       {info && (
         <p class="note ok" role="status">
           {info.store_name
@@ -546,6 +596,7 @@ function Backup() {
             if (a !== "confirm") return;
             await restore.run(async () => {
               if (!(await call("backup_restore", {}))) return "Nothing was changed";
+              forgetEdits();
               await boot();
               refreshStock();
               return "Backup restored";

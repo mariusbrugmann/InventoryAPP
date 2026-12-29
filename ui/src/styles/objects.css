@@ -102,20 +102,28 @@
   overflow-wrap: anywhere;
 }
 
+/* Room for the close button above the rail. */
+.pane .rail {
+  padding-top: 36px;
+}
+.pane .rail::before {
+  top: 33px;
+}
+
 /* ---- receipt ---- */
 .paper-edge {
   width: 100%;
-  max-width: 304px;
+  max-width: 312px; /* 48 columns of text, as the printer wraps them */
   filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.28)) drop-shadow(0 3px 6px rgb(0 0 0 / 0.12));
 }
 .paper-edge:has(.narrow) {
   max-width: 248px;
 }
 .paper {
-  padding: var(--s6) var(--s5) var(--s8);
+  padding: var(--s6) var(--s3) var(--s8);
   background: var(--paper);
   color: var(--paper-ink);
-  font-size: var(--t13);
+  font-size: calc(var(--t13) * var(--fit, 1));
   line-height: 20px;
   /* The torn end of the roll. */
   --tooth: 8px;
@@ -124,21 +132,23 @@
     linear-gradient(#000 0 0) top / 100% calc(100% - 4px) no-repeat;
 }
 .paper p {
+  white-space: pre;
+}
+.paper.wraps p {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  text-wrap: wrap;
 }
 .paper .bold {
   font-weight: 600;
 }
 .paper .large {
-  font-size: var(--t20);
+  font-size: calc(var(--t20) * var(--fit, 1));
   line-height: 28px;
 }
 .paper-row {
   display: flex;
   justify-content: space-between;
-  gap: var(--s3);
+  gap: var(--s2);
 }
 .paper-row > :last-child {
   flex: none;
