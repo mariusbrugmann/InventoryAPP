@@ -257,6 +257,7 @@ dto! {
     pub struct ExportResult { pub path: Option<String> }
 
     /// Pushed from backend to UI.
+    #[allow(clippy::large_enum_variant)]
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum AppEvent {
         Scan { scan: Scan },

@@ -23,6 +23,7 @@ pub struct SyncEvent {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // short-lived, and boxing would leak into every match
 pub enum SyncOp {
     /// Changed fields only. Each field is last-write-wins by `hlc`, so two registers editing
     /// different fields of one item both keep their edit. The first one creates the item.
