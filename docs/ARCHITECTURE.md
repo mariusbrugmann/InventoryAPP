@@ -101,7 +101,8 @@ WAL, `synchronous=FULL` (a receipt must survive a power cut), foreign keys on,
 | `settings(key PK, value)` | JSON values. Device-only keys (token, printers, register code, theme) never enter an event. |
 | `items(id PK, name, sku, barcode, brand, category, unit, price_minor, tax_rate_bp, low_stock_threshold, archived, quantity, created_at, updated_at)` | `quantity` is a cache of `SUM(stock_movements.delta)`, written in the same transaction. |
 | `stock_movements(id PK, item_id, delta, reason, note, receipt_id, device_id, at)` | Append-only. The primary key makes re-applying a delta a no-op. |
-| `receipts(id PK, number, register_code, seq, issued_at, total_minor, body JSON, voided_at, UNIQUE(register_code, seq, id))` | The whole receipt as issued. |
+| `receipts(id PK, number, register_code, seq, issued_at, total_minor, body JSON, ...)` | The whole receipt as issued. |
+| `receipt_voids(receipt_id PK, at)` | Separate, so a void may arrive before its receipt. |
 | `receipt_counter(register_code PK, last_seq)` | Incremented in the transaction that inserts the receipt, so numbers have no gaps and no repeats. |
 | `sync_events(event_id PK, device_id, hlc, op JSON, pushed)` | Append-only log of every local and remote change. |
 | `field_clocks(entity, entity_id, field, hlc)` | Newest clock seen per field; decides last-write-wins. |
@@ -128,6 +129,12 @@ its own unsent `StoreFields` are dropped. Items and stock are kept and merged.
 **LAN mode.** Same server binary on a back-room PC; registers use `http://192.168.x.x:4780`.
 No shared-folder SQLite: file locking over SMB corrupts databases. Over the internet, put the
 server behind HTTPS; the client refuses plain `http://` to a public address.
+
+**Wrong PC clocks.** The server re-stamps events more than 10 minutes ahead of its own clock, so
+one PC with a bad date cannot win every later conflict.
+
+**Restoring a server from an old backup** is not detected: registers skip what they had already
+read. Start the server on a new file instead and reconnect each register; they re-send everything.
 
 ## Phone scanning
 
