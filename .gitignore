@@ -7,3 +7,5 @@ node_modules
 *.db-wal
 *.db-shm
 /apps/desktop/gen/schemas
+/ui/dist-phone
+/apps/desktop/gen
