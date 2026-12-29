@@ -37,7 +37,7 @@ K7-00042                        {}
 2 x Letmælk 1 l                            25,90
 Mellemlagret ost 450 g                     69,95
 ------------------------------------------------
-TOTAL          127,85 kr
+Total          127,85 kr
 VAT 25%                                    25,57
 ",
         date(r.issued_at)
@@ -56,7 +56,7 @@ K7-00042        {}
 2 x Letmælk 1 l            25,90
 Mellemlagret ost 450 g     69,95
 --------------------------------
-TOTAL  127,85 kr
+Total  127,85 kr
 VAT 25%                    25,57
 ",
         date(r.issued_at)
@@ -152,7 +152,7 @@ fn negative_and_zero() {
     let out = text(&r, &template(PaperWidth::Mm58));
     assert!(out.contains("-1 x Retur"));
     assert!(out.contains("-10,00\n"));
-    assert!(out.contains("TOTAL  -10,00 kr"));
+    assert!(out.contains("Total  -10,00 kr"));
     assert!(out.contains(" 0,00\n"));
 }
 
