@@ -97,6 +97,8 @@ dto! {
     pub struct FilterCounts { pub all: u32, pub in_stock: u32, pub low_stock: u32, pub out_of_stock: u32, pub recently_added: u32 }
     pub struct InventoryPage { pub items: Vec<Item>, pub total: u32, pub counts: FilterCounts }
     pub struct StockAdjustArgs { pub item_id: String, pub delta: i64, pub reason: StockReason, pub note: Option<String> }
+    /// `quantity` is what someone counted on the shelf.
+    pub struct StockCountArgs { pub item_id: String, pub quantity: i64 }
     pub struct StockMovement {
         pub id: String,
         pub item_id: String,
@@ -185,6 +187,8 @@ dto! {
         Space,
         Barcode { value: String },
     }
+    /// `new_sale`: the first print of a sale just made. Only that opens the cash drawer.
+    pub struct ReceiptPrintArgs { pub id: String, pub new_sale: bool }
     pub struct TemplateArgs { pub template: ReceiptTemplate }
 
     // ---- printers ----

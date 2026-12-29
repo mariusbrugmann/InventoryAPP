@@ -88,6 +88,22 @@ impl Store {
         })
     }
 
+    /// Someone counted the shelf. Reading and correcting happen in one transaction, so a
+    /// screen that is behind cannot turn a right count into a wrong one.
+    pub fn count_stock(&self, item_id: &str, counted: i64) -> ApiResult<Item> {
+        self.write(|tx| {
+            let counted = rules::quantity("quantity", counted)?;
+            let item = items::live(tx, item_id)?;
+            let delta = counted.saturating_sub(item.quantity);
+            if delta != 0 {
+                let delta = rules::quantity("quantity", delta)?;
+                let reason = StockReason::Count;
+                record(tx, self.device(), Movement { id: new_id(), item_id, delta, reason, note: None, receipt_id: None })?;
+            }
+            items::live(tx, item_id)
+        })
+    }
+
     /// Newest first.
     pub fn stock_history(&self, item_id: &str) -> ApiResult<Vec<StockMovement>> {
         self.read(|c| {

@@ -136,6 +136,11 @@ export type ReceiptLine = { item_id: string, name: string, quantity: number, uni
 
 export type ReceiptPage = { receipts: Array<Receipt>, total: number, };
 
+/**
+ * `new_sale`: the first print of a sale just made. Only that opens the cash drawer.
+ */
+export type ReceiptPrintArgs = { id: string, new_sale: boolean, };
+
 export type ReceiptPrinter = { connection: PrinterConnection, cut: boolean, open_drawer: boolean, };
 
 export type ReceiptQuery = { search: string, limit: number, offset: number, };
@@ -185,6 +190,11 @@ export type SetupArgs = { store_name: string, currency: Currency, default_low_st
 server: ServerArgs | null, receipt_printer: ReceiptPrinter | null, };
 
 export type StockAdjustArgs = { item_id: string, delta: number, reason: StockReason, note: string | null, };
+
+/**
+ * `quantity` is what someone counted on the shelf.
+ */
+export type StockCountArgs = { item_id: string, quantity: number, };
 
 export type StockMovement = { id: string, item_id: string, delta: number, reason: StockReason, note: string | null, receipt_id: string | null, device_name: string, at: number, };
 

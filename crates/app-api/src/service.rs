@@ -163,11 +163,11 @@ impl AppApi for Service {
     }
 
     fn item_create(&self, args: ItemCreateArgs) -> ApiResult<Item> {
-        self.wrote(self.store.create_item(&with_canonical_barcode(args.draft), args.initial_quantity))
+        self.wrote(self.store.create_item(&with_canonical_barcode(args.draft)?, args.initial_quantity))
     }
 
     fn item_update(&self, args: ItemUpdateArgs) -> ApiResult<Item> {
-        self.wrote(self.store.update_item(&args.id, &with_canonical_barcode(args.draft)))
+        self.wrote(self.store.update_item(&args.id, &with_canonical_barcode(args.draft)?))
     }
 
     fn item_archive(&self, args: IdArgs) -> ApiResult<Empty> {
@@ -176,6 +176,10 @@ impl AppApi for Service {
 
     fn stock_adjust(&self, args: StockAdjustArgs) -> ApiResult<Item> {
         self.wrote(self.store.adjust_stock(&args))
+    }
+
+    fn stock_count(&self, args: StockCountArgs) -> ApiResult<Item> {
+        self.wrote(self.store.count_stock(&args.item_id, args.quantity))
     }
 
     fn stock_history(&self, args: IdArgs) -> ApiResult<Vec<StockMovement>> {
@@ -254,8 +258,9 @@ impl AppApi for Service {
         Ok(inv_receipts::layout(&sample, &args.template, &settings.store_name))
     }
 
-    fn receipt_print(&self, args: IdArgs) -> ApiResult<Empty> {
-        let (settings, printer) = self.receipt_printer()?;
+    fn receipt_print(&self, args: ReceiptPrintArgs) -> ApiResult<Empty> {
+        let (settings, mut printer) = self.receipt_printer()?;
+        printer.open_drawer &= args.new_sale;
         let layout = inv_receipts::layout(&self.store.receipt(&args.id)?, &settings.template, &settings.store_name);
         inv_receipts::send(&printer.connection, &inv_receipts::render_escpos(&layout, &printer)?)?;
         Ok(Empty {})
@@ -318,7 +323,13 @@ impl AppApi for Service {
 }
 
 /// One product, one code, however it was scanned or typed.
-fn with_canonical_barcode(mut draft: ItemDraft) -> ItemDraft {
-    draft.barcode = draft.barcode.as_deref().and_then(inv_scanner::canonical);
-    draft
+fn with_canonical_barcode(mut draft: ItemDraft) -> ApiResult<ItemDraft> {
+    if let Some(typed) = draft.barcode.filter(|b| !b.trim().is_empty()) {
+        let code = inv_scanner::canonical(&typed)
+            .ok_or_else(|| ApiError::invalid("barcode", "That barcode cannot be used. Scan it again, or leave it empty."))?;
+        draft.barcode = Some(code);
+    } else {
+        draft.barcode = None;
+    }
+    Ok(draft)
 }

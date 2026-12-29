@@ -81,6 +81,8 @@ commands! {
     /// Hides the item. Its history and receipts stay.
     item_archive(IdArgs) -> Empty;
     stock_adjust(StockAdjustArgs) -> Item;
+    /// Sets the count. The difference is worked out against the stored count, never the screen's.
+    stock_count(StockCountArgs) -> Item;
     stock_history(IdArgs) -> Vec<StockMovement>;
 
     barcode_lookup(CodeArgs) -> LookupResult;
@@ -95,7 +97,7 @@ commands! {
     receipt_layout(IdArgs) -> ReceiptLayout;
     /// Lays out a sample sale with an unsaved template.
     receipt_preview(TemplateArgs) -> ReceiptLayout;
-    receipt_print(IdArgs) -> Empty;
+    receipt_print(ReceiptPrintArgs) -> Empty;
     label_print(LabelPrintArgs) -> Empty;
     printers_list(Empty) -> Vec<String>;
     printer_test(PrinterTestArgs) -> Empty;

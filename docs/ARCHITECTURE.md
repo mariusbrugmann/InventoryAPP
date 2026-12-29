@@ -51,6 +51,7 @@ list_items(&InventoryQuery) -> ApiResult<InventoryPage>;  categories() -> ApiRes
 item(&str) -> ApiResult<Item>;            item_by_barcode(&str) -> ApiResult<Option<Item>>
 create_item(&ItemDraft, i64) -> ApiResult<Item>;       update_item(&str, &ItemDraft) -> ApiResult<Item>
 archive_item(&str) -> ApiResult<()>;      adjust_stock(&StockAdjustArgs) -> ApiResult<Item>
+count_stock(&str, i64) -> ApiResult<Item>   // sets the quantity; works out the delta itself
 stock_history(&str) -> ApiResult<Vec<StockMovement>>
 issue_receipt(&SaleDraft) -> ApiResult<Receipt>;       void_receipt(&str) -> ApiResult<Receipt>
 receipt(&str) -> ApiResult<Receipt>;      receipts(&ReceiptQuery) -> ApiResult<ReceiptPage>
@@ -144,5 +145,6 @@ still take a photo of the barcode. Pairing lasts 10 minutes unless scans keep it
 
 - `GET /p/{token}/` page and assets
 - `POST /p/{token}/hello` `{name}`
-- `POST /p/{token}/scan` `{code, format}` -> `{ok: true}`
+- `POST /p/{token}/scan` `{id, code, format}` -> `{ok: true}`. The phone makes one random `id` per scan and
+  keeps it when it resends, so a scan counts exactly once
 - `GET /` asks for the 6-digit code; `POST /pair` `{code}` -> `{token}`; five wrong codes end the session

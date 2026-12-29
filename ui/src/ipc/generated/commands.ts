@@ -1,5 +1,5 @@
 // Generated from crates/app-api. Do not edit.
-import type { BootInfo, CodeArgs, Empty, ExportArgs, ExportResult, IdArgs, InventoryPage, InventoryQuery, Item, ItemCreateArgs, ItemUpdateArgs, LabelPrintArgs, LookupResult, PhoneSession, PrinterTestArgs, Receipt, ReceiptLayout, ReceiptPage, ReceiptQuery, SaleDraft, Scan, ScanBurstArgs, ServerArgs, ServerInfo, Settings, SettingsPatch, SetupArgs, StockAdjustArgs, StockMovement, SyncStatus, TemplateArgs } from "./types";
+import type { BootInfo, CodeArgs, Empty, ExportArgs, ExportResult, IdArgs, InventoryPage, InventoryQuery, Item, ItemCreateArgs, ItemUpdateArgs, LabelPrintArgs, LookupResult, PhoneSession, PrinterTestArgs, Receipt, ReceiptLayout, ReceiptPage, ReceiptPrintArgs, ReceiptQuery, SaleDraft, Scan, ScanBurstArgs, ServerArgs, ServerInfo, Settings, SettingsPatch, SetupArgs, StockAdjustArgs, StockCountArgs, StockMovement, SyncStatus, TemplateArgs } from "./types";
 
 export interface Commands {
   boot: { args: Empty; ret: BootInfo };
@@ -18,6 +18,7 @@ export interface Commands {
   item_update: { args: ItemUpdateArgs; ret: Item };
   item_archive: { args: IdArgs; ret: Empty };
   stock_adjust: { args: StockAdjustArgs; ret: Item };
+  stock_count: { args: StockCountArgs; ret: Item };
   stock_history: { args: IdArgs; ret: Array<StockMovement> };
   barcode_lookup: { args: CodeArgs; ret: LookupResult };
   scan_burst: { args: ScanBurstArgs; ret: Scan | null };
@@ -28,7 +29,7 @@ export interface Commands {
   receipt_void: { args: IdArgs; ret: Receipt };
   receipt_layout: { args: IdArgs; ret: ReceiptLayout };
   receipt_preview: { args: TemplateArgs; ret: ReceiptLayout };
-  receipt_print: { args: IdArgs; ret: Empty };
+  receipt_print: { args: ReceiptPrintArgs; ret: Empty };
   label_print: { args: LabelPrintArgs; ret: Empty };
   printers_list: { args: Empty; ret: Array<string> };
   printer_test: { args: PrinterTestArgs; ret: Empty };

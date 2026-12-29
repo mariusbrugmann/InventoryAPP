@@ -126,7 +126,7 @@ fn a_shop_day_offline() {
     t.call("receipt_void", json!({"id": receipt["id"]}));
     assert_eq!(t.quantity(&id), 3);
 
-    let printing = t.try_call("receipt_print", json!({"id": receipt["id"]})).unwrap_err();
+    let printing = t.try_call("receipt_print", json!({"id": receipt["id"], "new_sale": true})).unwrap_err();
     assert_eq!(printing.kind, ErrorKind::Printer);
 }
 
@@ -198,4 +198,28 @@ fn unknown_commands_and_bad_arguments_are_errors() {
     let t = till();
     assert!(t.try_call("drop_tables", json!({})).is_err());
     assert!(t.try_call("item_get", json!({"id": 5})).is_err());
+}
+
+#[test]
+fn a_count_is_taken_against_the_stored_quantity() {
+    let t = till();
+    t.setup("Shop", Value::Null);
+    let id = t.add("Milk", Value::Null, 10);
+    t.sell(&id, 3);
+    t.call("stock_count", json!({"item_id": id, "quantity": 7}));
+    assert_eq!(t.quantity(&id), 7);
+    assert_eq!(t.call("stock_history", json!({"id": id})).as_array().unwrap().len(), 2, "nothing to correct");
+    t.call("stock_count", json!({"item_id": id, "quantity": 5}));
+    assert_eq!(t.quantity(&id), 5);
+}
+
+#[test]
+fn an_unusable_barcode_is_refused_not_dropped() {
+    let t = till();
+    let bad = t.try_call("item_create", json!({
+        "draft": {"name": "X", "sku": "", "barcode": "x".repeat(300), "brand": "", "category": "", "unit": "",
+                  "price_minor": 0, "tax_rate_bp": null, "low_stock_threshold": null},
+        "initial_quantity": 0
+    }));
+    assert_eq!(bad.unwrap_err().field.as_deref(), Some("barcode"));
 }
