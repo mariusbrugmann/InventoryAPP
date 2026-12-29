@@ -3,8 +3,10 @@
 //! Anything that crosses the UI boundary lives in [`dto`] and is exported to
 //! TypeScript, so the UI and the backend cannot disagree about a shape.
 
+pub mod codes;
 pub mod dto;
 pub mod error;
+pub mod hlc;
 pub mod money;
 pub mod sync;
 

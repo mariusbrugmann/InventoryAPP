@@ -11,3 +11,9 @@ axum.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
 uuid.workspace = true
+thiserror.workspace = true
+subtle = "2.6"
+
+[dev-dependencies]
+tempfile.workspace = true
+ureq.workspace = true

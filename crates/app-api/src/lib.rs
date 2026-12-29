@@ -4,6 +4,15 @@
 //! the JSON [`dispatch`] used by every host, and the TypeScript `Commands` map in
 //! `ui/src/ipc/generated/`. A replacement UI needs only this list.
 
+mod host;
+mod service;
+mod syncer;
+
+pub use host::Host;
+pub use inv_net_bridge::Asset;
+pub use inv_scanner::Lookup;
+pub use service::{Config, Service};
+
 use inv_core::*;
 use ts_rs::TS;
 
@@ -92,4 +101,18 @@ commands! {
     export(ExportArgs) -> ExportResult;
     /// Asks for a backup file and replaces all local data with it. False = cancelled.
     backup_restore(Empty) -> bool;
+}
+
+/// Content type for the files `ui/` builds.
+pub fn mime(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
+        Some("png") => "image/png",
+        _ => "application/octet-stream",
+    }
 }
