@@ -1,0 +1,6 @@
+[package]
+name = "inv-devhost"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
