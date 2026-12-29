@@ -114,7 +114,7 @@ fn total_stays_large_only_when_it_fits() {
         plain(&l);
         l.blocks
             .iter()
-            .any(|b| matches!(b, LayoutBlock::Row { left, large: true, .. } if left == "TOTAL"))
+            .any(|b| matches!(b, LayoutBlock::Row { left, large: true, .. } if left == "Total"))
     };
     assert!(large(12_785, PaperWidth::Mm58));
     assert!(!large(123_456_700, PaperWidth::Mm58));

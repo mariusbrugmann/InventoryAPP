@@ -1,0 +1,26 @@
+{
+  "name": "inventory-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "fixture": "vite --mode fixture --port 4791",
+    "build": "tsc --noEmit && vite build && vite build --config vite.phone.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "smoke": "node dev/smoke.mjs"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.12.0",
+    "@tauri-apps/api": "^2.13.0",
+    "preact": "^11.3.0",
+    "zxing-wasm": "^3.1.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

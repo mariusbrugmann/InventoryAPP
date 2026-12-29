@@ -189,10 +189,10 @@ impl Page {
     }
 
     fn total(&mut self, amount: &str) {
-        if fits("TOTAL", amount, self.columns / 2) {
-            self.row("TOTAL".into(), amount.into(), true, true);
+        if fits("Total", amount, self.columns / 2) {
+            self.row("Total".into(), amount.into(), true, true);
         } else {
-            self.pair("TOTAL", amount, true);
+            self.pair("Total", amount, true);
         }
     }
 }

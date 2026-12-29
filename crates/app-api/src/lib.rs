@@ -46,10 +46,12 @@ macro_rules! commands {
         pub fn typescript_types(cfg: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
             <AppEvent as TS>::export_all(cfg)?;
             <ApiError as TS>::export_all(cfg)?;
+            <StockMovement as TS>::export_all(cfg)?;
             $(
                 <$args as TS>::export_all(cfg)?;
                 match <$ret as TS>::export_all(cfg) {
-                    // bool, Vec<T> and Option<T> have no file of their own; their T is exported.
+                    // bool, Vec<T> and Option<T> have no file of their own. A type used only
+                    // inside one is listed above.
                     Err(ts_rs::ExportError::CannotBeExported(_)) => {}
                     other => other?,
                 }

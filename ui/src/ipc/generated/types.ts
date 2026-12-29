@@ -186,6 +186,8 @@ server: ServerArgs | null, receipt_printer: ReceiptPrinter | null, };
 
 export type StockAdjustArgs = { item_id: string, delta: number, reason: StockReason, note: string | null, };
 
+export type StockMovement = { id: string, item_id: string, delta: number, reason: StockReason, note: string | null, receipt_id: string | null, device_name: string, at: number, };
+
 export type StockReason = "initial" | "manual" | "restock" | "count" | "sale" | "void";
 
 export type StockStatus = "in_stock" | "low_stock" | "out_of_stock";
