@@ -103,3 +103,25 @@ fn remote_store_fields_skip_what_is_malformed() {
     assert_eq!(s.server().unwrap(), None);
     assert_eq!(s.stock_history("i").unwrap()[0].device_name, "Back room");
 }
+
+#[test]
+fn prices_keep_their_value_when_the_currency_changes_decimals() {
+    let s = store();
+    let priced = |price_minor| s.create_item(&ItemDraft { price_minor, ..draft(&format!("At {price_minor}")) }, 1).unwrap().id;
+    let (a, b) = (priced(4950), priced(4949));
+    let item = s.item(&a).unwrap();
+    let sold = s.issue_receipt(&sale(vec![line(&item, 1)])).unwrap();
+    let switch = |code: &str, decimals| {
+        let currency = Currency { code: code.into(), symbol: String::new(), decimals, position: SymbolPosition::After };
+        s.update_settings(&SettingsPatch { currency: Some(currency), ..Default::default() })
+    };
+    let prices = || [&a, &b].map(|id| s.item(id).unwrap().price_minor);
+
+    switch("SEK", 2).unwrap();
+    assert_eq!(prices(), [4950, 4949]);
+    switch("ISK", 0).unwrap();
+    assert_eq!(prices(), [50, 49]);
+    assert_eq!(s.receipt(&sold.id).unwrap().currency.decimals, 2, "issued receipts keep theirs");
+    switch("DKK", 2).unwrap();
+    assert_eq!(prices(), [5000, 4900]);
+}

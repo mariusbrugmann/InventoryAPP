@@ -201,3 +201,19 @@ fn reconnecting_keeps_offline_edits_and_another_server_gets_everything() {
     s.set_server(&server(), &reply("T", "QQ"), false).unwrap();
     assert_eq!((s.pending_count().unwrap(), s.cursor().unwrap(), s.last_synced_at().unwrap()), (3, 0, None));
 }
+
+#[test]
+fn two_registers_voiding_one_receipt_agree_on_everything() {
+    let (a, b) = (store(), store());
+    let item = add(&a, "Tea", 10);
+    let sold = a.issue_receipt(&sale(vec![line(&item, 2)])).unwrap();
+    exchange(&a, &b);
+    a.void_receipt(&sold.id).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.void_receipt(&sold.id).unwrap();
+    exchange(&a, &b);
+    assert_eq!(a.item(&item.id).unwrap(), b.item(&item.id).unwrap());
+    assert_eq!(a.item(&item.id).unwrap().quantity, 10);
+    let times = |s: &Store| s.stock_history(&item.id).unwrap().into_iter().map(|m| (m.id, m.at)).collect::<Vec<_>>();
+    assert_eq!(times(&a), times(&b));
+}

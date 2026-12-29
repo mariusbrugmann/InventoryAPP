@@ -47,10 +47,17 @@ pub fn apply_delta(tx: &Connection, event: &SyncEvent) -> Result<()> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?
         .execute(params![movement_id, item_id, delta, reason, note, receipt_id, event.device_id, at])?;
-    if inserted == 1 {
-        tx.prepare_cached("UPDATE items SET quantity = quantity + ?2, updated_at = MAX(updated_at, ?3) WHERE id = ?1")?
-            .execute(params![item_id, delta, at])?;
+    if inserted == 0 {
+        // Two registers voided the same receipt. The later one is kept, whichever arrived
+        // first, so both show the same history.
+        tx.prepare_cached(
+            "UPDATE stock_movements SET at = ?2, device_id = ?3 WHERE id = ?1 AND (at, device_id) < (?2, ?3)",
+        )?
+        .execute(params![movement_id, at, event.device_id])?;
     }
+    let counted = if inserted == 1 { *delta } else { 0 };
+    tx.prepare_cached("UPDATE items SET quantity = quantity + ?2, updated_at = MAX(updated_at, ?3) WHERE id = ?1")?
+        .execute(params![item_id, counted, at])?;
     Ok(())
 }
 

@@ -41,10 +41,10 @@ fn network(host: &str, port: u16, data: &[u8]) -> ApiResult<()> {
     if host.is_empty() {
         return Err(ApiError::invalid("host", "Enter the printer's IP address or name."));
     }
-    let failed = |cause: io::Error| {
+    let failed = |_: io::Error| {
         printer_error(format!(
             "Could not print to {host} (port {port}). Check that the printer is switched on, \
-             on the same network, and that the address is right. ({cause})"
+             on the same network, and that the address is right."
         ))
     };
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");

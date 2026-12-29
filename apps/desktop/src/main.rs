@@ -92,11 +92,12 @@ fn main() {
                 ThemePreference::Light => false,
                 ThemePreference::Dark => true,
             };
+            let (width, height) = opening_size(app);
             let ground = if dark { (24, 24, 28) } else { (246, 246, 249) };
             WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::default())
                 .title("Inventory App")
-                .inner_size(1280.0, 800.0)
-                .min_inner_size(900.0, 600.0)
+                .inner_size(width, height)
+                .min_inner_size(900.0, 520.0)
                 .center()
                 // The first frame matches the theme, so opening in dark mode does not flash white.
                 .background_color(ground.into())
@@ -111,6 +112,15 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("Inventory App could not start");
+}
+
+/// 1280x800 where it fits. A 1366x768 laptop would otherwise open with the bottom of the
+/// window, where the main button is, under the taskbar.
+fn opening_size(app: &tauri::App) -> (f64, f64) {
+    const FRAME: (f64, f64) = (16.0, 40.0);
+    let Ok(Some(monitor)) = app.primary_monitor() else { return (1280.0, 720.0) };
+    let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+    ((area.width - FRAME.0).min(1280.0), (area.height - FRAME.1).min(800.0))
 }
 
 fn phone_page() -> Vec<Asset> {

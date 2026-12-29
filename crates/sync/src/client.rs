@@ -35,7 +35,10 @@ impl Client {
     pub fn new(args: &ServerArgs) -> ApiResult<Client> {
         let address = address::parse(&args.url)?;
         let token = args.token.trim().to_owned();
-        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        if token.is_empty() {
+            return Err(ApiError::invalid("token", "Enter the access token. The server prints it when it starts."));
+        }
+        if !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(wrong_token());
         }
         let mut config = Agent::config_builder()

@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::{clock, events, rules, Store};
+use crate::{clock, events, items, rules, Store};
 use inv_core::sync::SyncOp;
 use inv_core::*;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -178,7 +178,9 @@ impl Store {
                 set_field(&mut shared, "store_name", rules::store_name(v)?)?;
             }
             if let Some(v) = &patch.currency {
-                set_field(&mut shared, "currency", rules::currency(v)?)?;
+                let currency = rules::currency(v)?;
+                items::rescale_prices(tx, self.device(), load(tx)?.currency.decimals, currency.decimals)?;
+                set_field(&mut shared, "currency", currency)?;
             }
             if let Some(v) = patch.default_low_stock_threshold {
                 let key = "default_low_stock_threshold";

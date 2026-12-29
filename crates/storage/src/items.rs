@@ -82,6 +82,26 @@ pub fn apply_fields(tx: &Connection, id: &str, fields: &Map<String, Value>, hlc:
     Ok(())
 }
 
+/// Prices count minor units, so 49,50 is stored as 4950. When the currency gets fewer or
+/// more decimals the stored numbers must follow, or 49,50 would become 4.950.
+pub fn rescale_prices(tx: &Connection, device_id: &str, from: u8, to: u8) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    let factor = 10i64.pow(from.abs_diff(to).into());
+    for item in all(tx)?.into_iter().filter(|i| i.price_minor != 0) {
+        let price = if to > from {
+            item.price_minor.saturating_mul(factor)
+        } else {
+            (item.price_minor + factor / 2) / factor
+        };
+        let price = rules::price("currency", price)?;
+        let fields = Map::from_iter([("price_minor".to_owned(), price.into())]);
+        events::record(tx, device_id, SyncOp::ItemFields { item_id: item.id, fields })?;
+    }
+    Ok(())
+}
+
 /// Works out `updated_at` again for items with a field whose clock was corrected to `hlc`.
 pub fn redate(tx: &Connection, hlc: &str) -> Result<()> {
     tx.execute(
