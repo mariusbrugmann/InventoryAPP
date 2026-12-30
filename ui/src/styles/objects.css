@@ -1,0 +1,177 @@
+/* The two things drawn as real objects: the shelf label and the receipt. */
+
+/* ---- shelf label in its rail ---- */
+.rail {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: var(--s5) var(--s6);
+  background: var(--raised);
+}
+/* The lips of the rail hold the label at its top and bottom edge. */
+.rail::before,
+.rail::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  height: 6px;
+  background: color-mix(in srgb, var(--text) 16%, var(--raised));
+}
+.rail::before {
+  top: calc(var(--s5) - 3px);
+  box-shadow: 0 1px 1px rgb(0 0 0 / 0.18);
+}
+.rail::after {
+  bottom: calc(var(--s5) - 3px);
+}
+.label {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 264px;
+  padding: var(--s4);
+  background: var(--paper);
+  color: var(--paper-ink);
+  box-shadow: var(--shadow-paper);
+  overflow: hidden;
+}
+.label-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-height: 20px;
+  font-size: var(--t16);
+  line-height: 20px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.label-foot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+.label-bars {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 116px;
+}
+.label-price {
+  flex: none;
+  display: grid;
+  justify-items: end;
+}
+.label-unit {
+  max-width: 120px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--t13);
+  color: var(--paper-soft);
+}
+.label-price strong {
+  font-size: var(--t28);
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.sign {
+  margin: 0 3px;
+  font-size: var(--t14);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.label-price .sign:last-child {
+  margin-right: 0;
+}
+.barcode {
+  display: block;
+  width: 100%;
+  fill: var(--paper-ink);
+}
+.barcode text {
+  font: 500 9.5px var(--font);
+}
+.barcode-text {
+  font-size: var(--t13);
+  overflow-wrap: anywhere;
+}
+
+/* Room for the close button above the rail. */
+.pane .rail {
+  padding-top: 36px;
+}
+.pane .rail::before {
+  top: 33px;
+}
+
+/* ---- receipt ---- */
+.paper-edge {
+  width: 100%;
+  max-width: 312px; /* 48 columns of text, as the printer wraps them */
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.28)) drop-shadow(0 3px 6px rgb(0 0 0 / 0.12));
+}
+.paper-edge:has(.narrow) {
+  max-width: 248px;
+}
+.paper {
+  padding: var(--s6) var(--s3) var(--s8);
+  background: var(--paper);
+  color: var(--paper-ink);
+  font-size: calc(var(--t13) * var(--fit, 1));
+  line-height: 20px;
+  /* The torn end of the roll. */
+  --tooth: 8px;
+  mask:
+    conic-gradient(from -45deg at bottom, #000 90deg, #0000 0) bottom center / var(--tooth) 5px repeat-x,
+    linear-gradient(#000 0 0) top / 100% calc(100% - 4px) no-repeat;
+}
+.paper p {
+  white-space: pre;
+}
+.paper.wraps p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.paper .bold {
+  font-weight: 600;
+}
+.paper .large {
+  font-size: calc(var(--t20) * var(--fit, 1));
+  line-height: 28px;
+}
+.paper-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+.paper-row > :last-child {
+  flex: none;
+}
+.paper hr {
+  margin: var(--s2) 0;
+  border: 0;
+  border-top: 1px dashed var(--paper-soft);
+}
+.paper-space {
+  height: var(--s3);
+}
+.paper-logo {
+  display: block;
+  max-width: 60%;
+  max-height: 96px;
+  margin: 0 auto var(--s3);
+  filter: grayscale(1) contrast(1.2);
+}
+.paper-logo[hidden] {
+  display: none;
+}
+.paper-bars {
+  width: 70%;
+  margin: var(--s1) auto 0;
+}

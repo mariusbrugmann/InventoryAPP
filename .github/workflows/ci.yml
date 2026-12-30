@@ -1,0 +1,49 @@
+name: CI
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: UI types match the Rust types
+        run: git diff --exit-code ui/src/ipc/generated
+      - run: scripts/check-boundary.sh
+      - run: npm ci && npm run typecheck && npm test && npm run build
+        working-directory: ui
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci && npm run build
+        shell: bash
+        working-directory: ui
+      - run: cargo test --locked --workspace
+      - name: Installer
+        run: npx --yes @tauri-apps/cli@2 build
+        working-directory: apps/desktop
+      - name: Sync server
+        run: cargo build --locked --release -p inv-sync-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inventory-app-windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/inv-sync-server.exe
+          if-no-files-found: error

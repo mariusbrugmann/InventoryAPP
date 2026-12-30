@@ -1,0 +1,11 @@
+/target
+/target-*
+node_modules
+/ui/dist
+/.superpowers
+*.db
+*.db-wal
+*.db-shm
+/apps/desktop/gen/schemas
+/ui/dist-phone
+/apps/desktop/gen

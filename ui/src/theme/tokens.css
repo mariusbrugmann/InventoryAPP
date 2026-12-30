@@ -1,0 +1,102 @@
+/* The only place a value is written down. Colours below are the palette for #0078d4;
+   theme.ts replaces them with the ones for the current Windows accent. */
+@font-face {
+  font-family: "Instrument Sans";
+  font-weight: 400 700;
+  font-display: block;
+  src: url("/fonts/instrument-sans.woff2") format("woff2");
+}
+
+:root {
+  /* light */
+  color-scheme: light;
+  --mark-from: #298edb;
+  --mark-to: #0060aa;
+  --bg: #e7eef7;
+  --surface: #f8fafd;
+  --raised: #dae1e9;
+  --text: #1c1c22;
+  --muted: #626270;
+  --accent: #0078d4;
+  --accent-hover: #0067b5;
+  --accent-press: #005597;
+  --on-accent: #ffffff;
+  --accent-text: #0064b0;
+  --ok: #106c32;
+  --warn: #8a5200;
+  --bad: #b01c1c;
+}
+
+:root[data-theme="dark"] {
+  /* dark */
+  color-scheme: dark;
+  --mark-from: #298edb;
+  --mark-to: #0060aa;
+  --bg: #111923;
+  --surface: #1c232d;
+  --raised: #262e37;
+  --text: #ececf2;
+  --muted: #9696a6;
+  --accent: #0078d4;
+  --accent-hover: #0067b5;
+  --accent-press: #005597;
+  --on-accent: #ffffff;
+  --accent-text: #1298ff;
+  --ok: #6ee7a0;
+  --warn: #f0b254;
+  --bad: #ff8a8a;
+}
+
+:root {
+  --font: "Instrument Sans", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --t13: 13px;
+  --t14: 14px;
+  --t16: 16px;
+  --t20: 20px;
+  --t28: 28px;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+  --s10: 40px;
+  --s12: 48px;
+
+  --control: 36px;
+  --row: 52px;
+  --topbar: 52px;
+  --pane: 344px;
+
+  --r-small: 4px;
+  --r-control: 8px;
+  --r-panel: 12px;
+
+  --line: color-mix(in srgb, var(--text) 12%, transparent);
+  --line-strong: color-mix(in srgb, var(--text) 24%, transparent);
+  /* The visible edge of inputs, 3:1 against the surfaces. */
+  --line-input: color-mix(in srgb, var(--text) 50%, transparent);
+  --hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --press: color-mix(in srgb, var(--text) 11%, transparent);
+  --filled: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --shadow-float: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / 0.16);
+
+  /* Paper is white in both themes, like the thing itself. */
+  --paper: #ffffff;
+  --paper-ink: #17171a;
+  --paper-soft: #5c5c64;
+  --shadow-paper: 0 0 0 1px rgb(0 0 0 / 0.07), 0 1px 2px rgb(0 0 0 / 0.12), 0 4px 12px rgb(0 0 0 / 0.08);
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 120ms;
+  --slow: 180ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 0ms;
+    --slow: 0ms;
+  }
+}
