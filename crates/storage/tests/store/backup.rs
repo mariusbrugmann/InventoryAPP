@@ -1,5 +1,4 @@
 use super::*;
-use inv_core::sync::RegisterResponse;
 use rusqlite::Connection;
 use std::path::Path;
 use tempfile::tempdir;
@@ -7,8 +6,7 @@ use tempfile::tempdir;
 const TOKEN: &str = "very-secret-token";
 
 fn connect(s: &Store, store_id: &str, code: &str) {
-    let args = ServerArgs { url: "http://10.0.0.2".into(), token: TOKEN.into() };
-    s.set_server(&args, &RegisterResponse { store_id: store_id.into(), register_code: code.into() }, false).unwrap();
+    set_server(s, store_id, code, false);
 }
 
 fn contains(path: &Path, needle: &str) -> bool {
@@ -129,4 +127,21 @@ fn another_pc_restores_the_data_but_not_the_identity() {
     assert_ne!(new.device_id(), old.device_id());
     assert_eq!(new.issue_receipt(&sale(vec![line(&tea, 1)])).unwrap().number, "BB-00001");
     assert!(new.pending_count().unwrap() as usize > sent.len(), "server T has none of this yet");
+}
+
+#[test]
+fn a_foreign_backup_takes_the_shops_currency_and_keeps_its_value() {
+    let dir = tempdir().unwrap();
+    let backup = dir.path().join("b.db");
+    let old = store();
+    let tea = add(&old, "Tea", 5);
+    old.backup_to(&backup).unwrap();
+    let new = store();
+    let isk = Currency { code: "ISK".into(), decimals: 0, ..Currency::preset("DKK").unwrap() };
+    new.update_settings(&SettingsPatch { currency: Some(isk.clone()), ..Default::default() }).unwrap();
+    connect(&new, "S", "BB");
+    new.restore_from(&backup).unwrap();
+    assert_eq!((new.item(&tea.id).unwrap().price_minor, new.settings().unwrap().currency), (10, isk));
+    let sends_currency = |e: &SyncEvent| matches!(&e.op, SyncOp::StoreFields { fields } if fields.contains_key("currency"));
+    assert!(!new.pending_events(100).unwrap().iter().any(sends_currency));
 }

@@ -17,3 +17,4 @@ mod sync_state;
 mod text;
 
 pub use db::Store;
+pub use sync_state::{NewServer, Session};

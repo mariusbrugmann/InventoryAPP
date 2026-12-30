@@ -5,9 +5,10 @@ use inv_core::hlc::Hlc;
 use inv_core::sync::SyncOp;
 use inv_core::*;
 use rusqlite::types::Value as Sql;
-use rusqlite::{params, params_from_iter, Connection, Row};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 const RECENT_MS: i64 = 7 * 24 * 3600 * 1000;
 const SKU_LEN: usize = 6;
@@ -52,6 +53,17 @@ pub fn live(conn: &Connection, id: &str) -> Result<Item> {
         .ok_or_else(|| ApiError::not_found("That item is no longer in the inventory.").into())
 }
 
+/// Like [`live`], for the till: names the item, so the cashier knows which line to remove.
+pub fn for_sale(conn: &Connection, id: &str) -> Result<Item> {
+    if let Some(item) = find(conn, "id = ?", &[id.to_owned().into()])?.pop() {
+        return Ok(item);
+    }
+    let name: Option<String> =
+        conn.query_row("SELECT name FROM items WHERE id = ?1 AND name <> ''", [id], |r| r.get(0)).optional()?;
+    let what = name.map_or_else(|| "An item in this sale".into(), |n| format!("“{n}”"));
+    Err(ApiError::not_found(format!("{what} was removed from the inventory. Take it off the sale and try again.")).into())
+}
+
 pub fn all(conn: &Connection) -> Result<Vec<Item>> {
     find(conn, "1 ORDER BY search, id", &[])
 }
@@ -83,13 +95,14 @@ pub fn apply_fields(tx: &Connection, id: &str, fields: &Map<String, Value>, hlc:
 }
 
 /// Prices count minor units, so 49,50 is stored as 4950. When the currency gets fewer or
-/// more decimals the stored numbers must follow, or 49,50 would become 4.950.
-pub fn rescale_prices(tx: &Connection, device_id: &str, from: u8, to: u8) -> Result<()> {
+/// more decimals the stored numbers must follow, or 49,50 would become 4.950. Items in
+/// `skip` already have a price in the new currency.
+pub fn rescale_prices(tx: &Connection, device_id: &str, from: u8, to: u8, skip: &HashSet<String>) -> Result<()> {
     if from == to {
         return Ok(());
     }
     let factor = 10i64.pow(from.abs_diff(to).into());
-    for item in all(tx)?.into_iter().filter(|i| i.price_minor != 0) {
+    for item in all(tx)?.into_iter().filter(|i| i.price_minor != 0 && !skip.contains(&i.id)) {
         let price = if to > from {
             item.price_minor.saturating_mul(factor)
         } else {

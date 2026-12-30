@@ -1,10 +1,15 @@
 //! Drives the service exactly as a UI does: command names and JSON.
 
+#[path = "../../sync/tests/gate/mod.rs"]
+mod gate;
+
+use gate::{gate, Fate};
 use inv_app_api::{dispatch, Asset, Config, Host, Lookup, Service};
 use inv_core::*;
 use inv_sync_server::{BackgroundServer, EventLog};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -222,4 +227,259 @@ fn an_unusable_barcode_is_refused_not_dropped() {
         "initial_quantity": 0
     }));
     assert_eq!(bad.unwrap_err().field.as_deref(), Some("barcode"));
+}
+
+fn behind(server: &Value, decide: impl Fn(&str) -> Fate + Send + Sync + 'static) -> Value {
+    json!({"url": gate(server["url"].as_str().unwrap().into(), decide), "token": server["token"]})
+}
+
+/// Passes everything until `on` is set; then requests starting with `what` meet `fate`.
+fn switched(server: &Value, on: &Arc<AtomicBool>, what: &'static str, fate: Fate) -> Value {
+    let on = on.clone();
+    behind(server, move |line| if on.load(Ordering::SeqCst) && line.starts_with(what) { fate } else { Fate::Pass })
+}
+
+impl Till {
+    fn settings(&self) -> Value {
+        self.call("boot", json!({}))["settings"].clone()
+    }
+    /// A whole sync that began after this call.
+    fn sync(&self) -> Value {
+        let status = Mutex::new(Value::Null);
+        eventually("a sync of our own", || {
+            let now = self.call("sync_now", json!({}));
+            let is_done = now["state"] != "syncing";
+            *status.lock().unwrap() = now;
+            is_done
+        });
+        status.into_inner().unwrap()
+    }
+    fn count_events(&self, wanted: &AppEvent) -> usize {
+        self.host.events.lock().unwrap().iter().filter(|e| *e == wanted).count()
+    }
+}
+
+/// A till that has opened a shop on the server.
+fn shop(name: &str, args: &Value) -> Till {
+    let t = till();
+    t.setup(name, args.clone());
+    eventually("the server knows the shop", || t.call("server_test", args.clone())["store_name"] == name);
+    t
+}
+
+fn quickly<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let out = f();
+    assert!(started.elapsed() < Duration::from_secs(3), "{what} took {:?}", started.elapsed());
+    out
+}
+
+#[test]
+fn a_failed_connect_leaves_the_store_as_it_was() {
+    let (_dir, _server, args) = server();
+    let _original = shop("Original", &args);
+    let broken = behind(&args, |line| if line.starts_with("GET /v1/events") { Fate::Drop } else { Fate::Pass });
+
+    let t = till();
+    t.setup("Mine", Value::Null);
+    let mut template = t.settings()["template"].clone();
+    template["footer"] = json!("Thanks");
+    t.call("settings_update", json!({"template": template}));
+    let before = (t.settings(), t.call("sync_status", json!({})));
+    assert_eq!(t.try_call("server_connect", broken).unwrap_err().kind, ErrorKind::Network);
+    assert_eq!((t.settings(), t.call("sync_status", json!({}))), before);
+
+    let joined = t.call("server_connect", args);
+    assert_eq!((&joined["store_name"], &joined["storage_mode"]), (&json!("Original"), &json!("server")));
+}
+
+#[test]
+fn this_pc_only_after_a_failed_connect_stays_local() {
+    let (_dir, _server, args) = server();
+    let original = shop("Original", &args);
+    let broken = behind(&args, |line| if line.starts_with("GET /v1/events") { Fate::Drop } else { Fate::Pass });
+    let t = till();
+    let refused = t.try_call("setup_complete", json!({
+        "store_name": "X", "currency": {"code": "DKK", "symbol": "kr", "decimals": 2, "position": "after"},
+        "default_low_stock_threshold": 5, "default_tax_rate_bp": 2500, "server": broken, "receipt_printer": null
+    }));
+    assert!(refused.is_err());
+    assert_eq!(t.setup("Solo", Value::Null)["storage_mode"], "local");
+    t.sync();
+
+    // Even when connecting worked and the wizard was closed before it finished.
+    let u = till();
+    u.call("server_connect", args.clone());
+    assert_eq!(u.setup("Solo too", Value::Null)["storage_mode"], "local");
+    u.sync();
+    original.sync();
+    assert_eq!(original.settings()["store_name"], "Original");
+    assert_eq!(u.call("server_connect", args)["store_name"], "Original", "coming back is joining");
+}
+
+#[test]
+fn a_backup_from_before_joining_does_not_rename_the_shop() {
+    let (_dir, _server, args) = server();
+    let original = shop("Original", &args);
+    let t = till();
+    t.setup("Old name", Value::Null);
+    let id = t.add("Tea", Value::Null, 4);
+    t.call("export", json!({"kind": "database"}));
+    // Later than the shop's own choice, so it would win.
+    t.call("settings_update", json!({"device_name": "Till 2"}));
+    t.call("server_connect", args);
+    t.sync();
+    t.call("backup_restore", json!({}));
+    assert_eq!(t.settings()["store_name"], "Original");
+    assert_eq!(t.sync()["state"], "idle");
+    original.sync();
+    assert_eq!((original.settings()["store_name"].clone(), t.settings()["store_name"].clone()), (json!("Original"), json!("Original")));
+    assert_eq!(original.call("stock_history", json!({"id": id}))[0]["device_name"], "Till 2");
+}
+
+#[test]
+fn nothing_waits_for_a_server_that_hangs() {
+    let (_dir, _server, args) = server();
+    let hang = Arc::new(AtomicBool::new(false));
+    let slow = switched(&args, &hang, "", Fate::Hang);
+    let t = shop("Original", &slow);
+    t.sync();
+    hang.store(true, Ordering::SeqCst);
+    let id = t.add("Tea", Value::Null, 4);
+    eventually("a sync hangs", || t.call("sync_status", json!({}))["state"] == "syncing");
+
+    let status = quickly("sync_now", || t.call("sync_now", json!({})));
+    assert_eq!(status["state"], "syncing");
+    let local = quickly("server_disconnect", || t.call("server_disconnect", json!({})));
+    assert_eq!(local["storage_mode"], "local");
+    assert_eq!(t.call("sync_status", json!({}))["state"], "local");
+    quickly("sync_now", || t.call("sync_now", json!({})));
+
+    quickly("server_connect", || t.call("server_connect", args.clone()));
+    let status = quickly("sync_now", || t.sync());
+    assert_eq!((&status["state"], &status["pending"]), (&json!("idle"), &json!(0)));
+    let other = shop_member(&args);
+    assert_eq!(other.quantity(&id), 4);
+
+    t.call("export", json!({"kind": "database"}));
+    hang.store(false, Ordering::SeqCst);
+    t.call("server_connect", slow);
+    t.sync();
+    hang.store(true, Ordering::SeqCst);
+    t.add("Coffee", Value::Null, 1);
+    eventually("a sync hangs", || t.call("sync_status", json!({}))["state"] == "syncing");
+    quickly("backup_restore", || t.call("backup_restore", json!({})));
+}
+
+fn shop_member(args: &Value) -> Till {
+    let t = till();
+    t.setup("ignored", args.clone());
+    t
+}
+
+#[test]
+fn a_reply_that_arrives_after_disconnecting_is_ignored() {
+    let (_dir, _server, args) = server();
+    let t = shop("Original", &args);
+    t.sync();
+    let (hold, held) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, seen) = (hold.clone(), held.clone());
+    let slow = behind(&args, move |line| {
+        while h.load(Ordering::SeqCst) && line.starts_with("GET /v1/events") {
+            seen.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Fate::Pass
+    });
+    t.call("server_connect", slow);
+    t.sync();
+    let other = shop_member(&args);
+    let id = other.add("Tea", Value::Null, 4);
+    other.sync();
+
+    hold.store(true, Ordering::SeqCst);
+    t.add("Own", Value::Null, 0);
+    eventually("a pull is waiting", || held.load(Ordering::SeqCst));
+    t.call("server_disconnect", json!({}));
+    hold.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(t.try_call("item_get", json!({"id": id})).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(t.call("sync_status", json!({}))["state"], "local");
+}
+
+#[test]
+fn a_page_that_arrived_before_the_line_dropped_is_shown() {
+    let (_dir, _server, args) = server();
+    let original = shop("Original", &args);
+    let (failing, pulls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (on, n) = (failing.clone(), pulls.clone());
+    let flaky = behind(&args, move |line| {
+        let is_pull = on.load(Ordering::SeqCst) && line.starts_with("GET /v1/events");
+        if is_pull && n.fetch_add(1, Ordering::SeqCst) > 0 { Fate::Drop } else { Fate::Pass }
+    });
+    let t = till();
+    t.setup("ignored", flaky);
+    t.sync();
+    let id = original.add("Tea", Value::Null, 0);
+    for _ in 0..600 {
+        original.call("stock_adjust", json!({"item_id": id, "delta": 1, "reason": "manual", "note": null}));
+    }
+    original.sync();
+    let before = t.count_events(&AppEvent::DataChanged);
+    failing.store(true, Ordering::SeqCst);
+    assert_eq!(t.sync()["state"], "offline");
+    assert!(t.quantity(&id) > 0);
+    assert!(t.count_events(&AppEvent::DataChanged) > before);
+}
+
+#[test]
+fn a_sale_names_the_item_another_till_removed() {
+    let t = till();
+    t.setup("Shop", Value::Null);
+    let id = t.add("Rye bread", Value::Null, 1);
+    t.call("item_archive", json!({"id": id}));
+    let e = t.try_call("sale_create", json!({
+        "lines": [{"item_id": id, "quantity": 1, "unit_price_minor": 100}], "payment": "cash", "note": null
+    })).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotFound);
+    assert!(e.message.contains("Rye bread"), "{}", e.message);
+}
+
+#[test]
+fn joining_a_shop_with_other_decimals_keeps_the_value_of_prices() {
+    let (_dir, _server, args) = server();
+    let original = shop("Original", &args);
+    original.call("settings_update", json!({"currency": {"code": "ISK", "symbol": "kr", "decimals": 0, "position": "after"}}));
+    let theirs = original.add("Theirs", Value::Null, 0);
+    original.sync();
+    let t = till();
+    t.setup("Mine", Value::Null);
+    let mine = t.add("Mine", Value::Null, 0);
+    assert_eq!(t.call("server_connect", args)["currency"]["code"], "ISK");
+    t.sync();
+    original.sync();
+    for till in [&t, &original] {
+        let price = |id: &str| till.call("item_get", json!({"id": id}))["price_minor"].clone();
+        assert_eq!((price(&mine), price(&theirs)), (json!(19), json!(1895)));
+    }
+}
+
+#[test]
+fn restoring_keeps_what_belongs_to_this_pc() {
+    let (a, b) = (till(), till());
+    a.setup("Shop", Value::Null);
+    a.call("settings_update", json!({"device_name": "A", "theme": "light", "auto_print": true}));
+    a.call("export", json!({"kind": "database"}));
+    *b.host.backup.lock().unwrap() = a.host.backup.lock().unwrap().clone();
+    let printer = json!({"connection": {"type": "network", "host": "10.0.0.9", "port": 9100}, "cut": true, "open_drawer": false});
+    b.call("settings_update", json!({
+        "device_name": "B", "theme": "dark", "lookup_enabled": false, "receipt_printer": printer
+    }));
+    let before = b.settings();
+    b.call("backup_restore", json!({}));
+    let after = b.settings();
+    assert_eq!(after["store_name"], "Shop");
+    for key in ["device_name", "theme", "auto_print", "lookup_enabled", "receipt_printer", "label_printer", "register_code"] {
+        assert_eq!(after[key], before[key], "{key}");
+    }
 }

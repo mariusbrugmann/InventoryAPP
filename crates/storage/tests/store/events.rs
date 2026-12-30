@@ -1,6 +1,5 @@
 use super::*;
 use inv_core::hlc::Hlc;
-use inv_core::sync::RegisterResponse;
 use serde_json::json;
 
 const YEAR: i64 = 365 * 24 * 3600 * 1000;
@@ -9,14 +8,6 @@ fn exchange(a: &Store, b: &Store) {
     let (from_a, from_b) = (a.pending_events(1000).unwrap(), b.pending_events(1000).unwrap());
     a.apply_remote(&from_b, 1).unwrap();
     b.apply_remote(&from_a, 1).unwrap();
-}
-
-fn reply(store_id: &str, code: &str) -> RegisterResponse {
-    RegisterResponse { store_id: store_id.into(), register_code: code.into() }
-}
-
-fn server() -> ServerArgs {
-    ServerArgs { url: "http://10.0.0.2:4780".into(), token: "secret".into() }
 }
 
 fn named(name: &str) -> SettingsPatch {
@@ -162,7 +153,7 @@ fn joining_drops_own_store_fields_only() {
     let footer = ReceiptTemplate { footer: "Mine".into(), ..Default::default() };
     s.update_settings(&SettingsPatch { template: Some(footer), ..Default::default() }).unwrap();
     add(&s, "Tea", 1);
-    let after = s.set_server(&server(), &reply("S", "QQ"), true).unwrap();
+    let after = set_server(&s, "S", "QQ", true);
     assert_eq!((after.storage_mode, after.register_code.as_str()), (StorageMode::Server, "QQ"));
     assert_eq!(after.server_url.as_deref(), Some("http://10.0.0.2:4780"));
     assert_eq!(after.template, ReceiptTemplate::default());
@@ -186,7 +177,7 @@ fn joining_drops_own_store_fields_only() {
 fn reconnecting_keeps_offline_edits_and_another_server_gets_everything() {
     let s = store();
     s.update_settings(&named("Mine")).unwrap();
-    s.set_server(&server(), &reply("S", "QQ"), false).unwrap();
+    set_server(&s, "S", "QQ", false);
     let ids: Vec<_> = s.pending_events(10).unwrap().into_iter().map(|e| e.event_id).collect();
     s.mark_pushed(&ids).unwrap();
     s.apply_remote(&[], 7).unwrap();
@@ -195,10 +186,10 @@ fn reconnecting_keeps_offline_edits_and_another_server_gets_everything() {
     let local = s.clear_server().unwrap();
     assert_eq!((local.storage_mode, local.server_url, s.server().unwrap()), (StorageMode::Local, None, None));
     s.update_settings(&named("Renamed")).unwrap();
-    s.set_server(&server(), &reply("S", "QQ"), true).unwrap();
+    set_server(&s, "S", "QQ", true);
     assert_eq!((s.pending_count().unwrap(), s.cursor().unwrap(), s.last_synced_at().unwrap()), (1, 7, Some(5)));
 
-    s.set_server(&server(), &reply("T", "QQ"), false).unwrap();
+    set_server(&s, "T", "QQ", false);
     assert_eq!((s.pending_count().unwrap(), s.cursor().unwrap(), s.last_synced_at().unwrap()), (3, 0, None));
 }
 
@@ -216,4 +207,37 @@ fn two_registers_voiding_one_receipt_agree_on_everything() {
     assert_eq!(a.item(&item.id).unwrap().quantity, 10);
     let times = |s: &Store| s.stock_history(&item.id).unwrap().into_iter().map(|m| (m.id, m.at)).collect::<Vec<_>>();
     assert_eq!(times(&a), times(&b));
+}
+
+#[test]
+fn a_session_ends_when_the_connection_changes() {
+    let s = store();
+    assert!(s.session().unwrap().is_none());
+    set_server(&s, "S", "QQ", false);
+    let item = add(&s, "Tea", 1);
+    let ids: Vec<_> = s.pending_events(10).unwrap().into_iter().map(|e| e.event_id).collect();
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("b.db");
+    s.backup_to(&backup).unwrap();
+
+    let changes: [&dyn Fn(); 3] = [
+        &|| s.restore_from(&backup).unwrap(),
+        &|| drop(set_server(&s, "S", "QQ", true)),
+        &|| drop(s.clear_server().unwrap()),
+    ];
+    for change in changes {
+        let old = s.session().unwrap().unwrap();
+        let generation = s.generation();
+        assert_eq!(old.apply_remote(&[], 7).unwrap(), 0);
+        change();
+        let before = (s.pending_count().unwrap(), s.cursor().unwrap(), s.last_synced_at().unwrap());
+        assert_eq!(fault(old.pending_events(1)).0, ErrorKind::Conflict);
+        assert!(old.mark_pushed(&ids).is_err() && old.cursor().is_err() && old.set_last_synced_at(1).is_err());
+        assert!(old.apply_remote(&[delta_event("late", &item.id, 5)], 99).is_err());
+        let reply = RegisterResponse { store_id: "T".into(), register_code: "TT".into() };
+        let late = NewServer { args: &server(), reply: &reply, joining_existing: false, events: &[], cursor: 0 };
+        assert!(s.set_server(generation, &late).is_err(), "a connect that was overtaken");
+        assert_eq!((s.pending_count().unwrap(), s.cursor().unwrap(), s.last_synced_at().unwrap()), before);
+        assert_eq!(s.item(&item.id).unwrap().quantity, 1);
+    }
 }

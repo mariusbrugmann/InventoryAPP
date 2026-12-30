@@ -46,7 +46,8 @@ the hosts embed `ui/dist` as opaque files. `scripts/check-boundary.sh` enforces 
 Store::open(&Path) -> ApiResult<Store>;   Store::open_in_memory() -> ApiResult<Store>
 device_id() -> String
 settings() -> ApiResult<Settings>;        update_settings(&SettingsPatch) -> ApiResult<Settings>
-complete_setup(&SetupArgs) -> ApiResult<Settings>      // ignores args.server
+check_setup(&SetupArgs) -> ApiResult<()>
+complete_setup(&SetupArgs) -> ApiResult<Settings>      // args.server None always ends local
 list_items(&InventoryQuery) -> ApiResult<InventoryPage>;  categories() -> ApiResult<Vec<String>>
 item(&str) -> ApiResult<Item>;            item_by_barcode(&str) -> ApiResult<Option<Item>>
 create_item(&ItemDraft, i64) -> ApiResult<Item>;       update_item(&str, &ItemDraft) -> ApiResult<Item>
@@ -58,17 +59,24 @@ receipt(&str) -> ApiResult<Receipt>;      receipts(&ReceiptQuery) -> ApiResult<R
 backup_to(&Path) -> ApiResult<()>;        restore_from(&Path) -> ApiResult<()>
 inventory_csv() -> ApiResult<String>;     receipts_csv() -> ApiResult<String>
 server() -> ApiResult<Option<ServerArgs>>
-set_server(&ServerArgs, &RegisterResponse, joining_existing: bool) -> ApiResult<Settings>
+generation() -> u64                          // changes on connect, disconnect and restore
+cursor_for(store_id: &str) -> ApiResult<i64>
+set_server(generation: u64, &NewServer) -> ApiResult<Settings>   // one transaction; fails if the generation moved on
+struct NewServer { args, reply, joining_existing, events, cursor }
 clear_server() -> ApiResult<Settings>
 pending_events(limit: usize) -> ApiResult<Vec<SyncEvent>>;  pending_count() -> ApiResult<u32>
 mark_pushed(&[String]) -> ApiResult<()>;  cursor() -> ApiResult<i64>
 apply_remote(&[SyncEvent], new_cursor: i64) -> ApiResult<usize>   // one transaction; returns newly applied
+session() -> ApiResult<Option<Session>>     // what a sync works through; None = local only
+// Session has server, pending_events, mark_pushed, cursor, apply_remote and set_last_synced_at.
+// Each fails, inside its transaction, once the generation has changed.
 last_synced_at() -> ApiResult<Option<i64>>;  set_last_synced_at(i64) -> ApiResult<()>
 
 // inv-sync
 test(&ServerArgs) -> ApiResult<ServerInfo>
 connect(&Store, &ServerArgs) -> ApiResult<Settings>
-run_once(&Store) -> ApiResult<Outcome>;   struct Outcome { pushed: usize, pulled: usize }
+run_once(&Store) -> Result<Outcome, Interrupted>
+struct Outcome { pushed: usize, pulled: usize };   struct Interrupted { error: ApiError, done: Outcome }
 
 // inv-scanner
 normalize(&str) -> Option<String>         // trims, validates GTIN/ISBN check digits
@@ -125,7 +133,26 @@ two offline tills cannot issue the same number. The code is random at first laun
 hands out another on connect if it is taken.
 
 **Joining an existing store.** The register takes the server's store name, currency and template;
-its own unsent `StoreFields` are dropped. Items and stock are kept and merged.
+its own unsent `StoreFields` are dropped. Items and stock are kept and merged. If the shop's
+currency has other decimals, prices of items the server does not know are rescaled.
+
+**Connecting is all or nothing.** The server's log is read into memory first and saved in one
+transaction with the connection, so a failed connect changes nothing. Local history is sent by
+the next sync. The cost is memory for the whole log, once.
+
+**Cancelling.** Connecting, disconnecting and restoring never wait for a running sync. They start
+a new generation; the old sync may still wait for its server, but can no longer read the outbox or
+save anything, and a sync for the new connection runs beside it.
+
+**Slow lines.** Batches are at most 1 MB sent and 4 MB received. A transfer may last 15 minutes but
+fails after 45 seconds without a byte; small requests get 20 seconds.
+
+**Versions.** Every sync checks the protocol version first. An unknown operation type stops the
+cursor before it with "update the app", so nothing is lost. A known type with a bad value is skipped.
+
+**Restoring a backup** keeps what belongs to the PC: identity, register code, connection, printers,
+theme and the other device-only settings. A backup that never belonged to the connected store is
+treated like joining: the shop's shared settings stand.
 
 **LAN mode.** Same server binary on a back-room PC; registers use `http://192.168.x.x:4780`.
 No shared-folder SQLite: file locking over SMB corrupts databases. Over the internet, put the

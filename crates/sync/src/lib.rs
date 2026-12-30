@@ -2,7 +2,8 @@
 //!
 //! Every step can be interrupted and repeated: the server ignores events it has, and so
 //! does the store. An error of kind `Network` means "try again later"; any other kind
-//! needs the shopkeeper.
+//! needs the shopkeeper. A sync stops by itself, saving nothing more, once the store is
+//! connected elsewhere, disconnected or restored.
 
 mod address;
 mod client;
@@ -10,11 +11,11 @@ mod client;
 use client::Client;
 use inv_core::sync::{RegisterRequest, SyncEvent};
 use inv_core::*;
-use inv_storage::Store;
+use inv_storage::{NewServer, Session, Store};
 
 const BATCH_EVENTS: usize = 500;
-/// A receipt template can carry a logo of megabytes, so batches are limited by size too.
-const BATCH_BYTES: usize = 4 * 1024 * 1024;
+/// Small enough that a slow line shows progress: what arrived is not sent again.
+const BATCH_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -23,14 +24,24 @@ pub struct Outcome {
     pub pulled: usize,
 }
 
+/// A sync that stopped part-way. What `done` counts is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interrupted {
+    pub error: ApiError,
+    pub done: Outcome,
+}
+
 /// Checks the address and the token without changing anything.
 pub fn test(args: &ServerArgs) -> ApiResult<ServerInfo> {
     Client::new(args)?.info()
 }
 
-/// Joins the server's store, or starts it with this register's data. The caller must not
-/// run this and `run_once` at the same time.
+/// Joins the server's store, or starts it with this register's data.
+///
+/// The server's whole log is read before anything is saved, so a failure leaves the store
+/// exactly as it was. Local changes are not sent yet; that is the next `run_once`.
 pub fn connect(store: &Store, args: &ServerArgs) -> ApiResult<Settings> {
+    let generation = store.generation();
     let client = Client::new(args)?;
     let joining_existing = client.info()?.store_name.is_some();
     let settings = store.settings()?;
@@ -39,47 +50,62 @@ pub fn connect(store: &Store, args: &ServerArgs) -> ApiResult<Settings> {
         name: settings.device_name,
         register_code: settings.register_code,
     })?;
-    store.set_server(client.args(), &reply, joining_existing)?;
-    run_once(store)?;
-    store.settings()
+    let mut events = Vec::new();
+    let mut cursor = store.cursor_for(&reply.store_id)?;
+    loop {
+        let page = client.pull(cursor, BATCH_EVENTS)?;
+        events.extend(page.events);
+        if let Some(problem) = page.problem {
+            return Err(problem);
+        }
+        cursor = page.cursor;
+        if !page.has_more {
+            break;
+        }
+    }
+    store.set_server(generation, &NewServer { args: client.args(), reply: &reply, joining_existing, events: &events, cursor })
 }
 
 /// Sends what is waiting, then fetches what is new. Does nothing for a local-only store.
-pub fn run_once(store: &Store) -> ApiResult<Outcome> {
-    let Some(args) = store.server()? else {
-        return Ok(Outcome::default());
-    };
-    let client = Client::new(&args)?;
-    let outcome = Outcome { pushed: push(store, &client)?, pulled: pull(store, &client)? };
-    store.set_last_synced_at(now_ms())?;
-    Ok(outcome)
-}
-
-fn push(store: &Store, client: &Client) -> ApiResult<usize> {
-    let mut pushed = 0;
-    loop {
-        let batch = within_size(store.pending_events(BATCH_EVENTS)?, BATCH_BYTES);
-        if batch.is_empty() {
-            return Ok(pushed);
-        }
-        let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
-        client.push(batch)?;
-        store.mark_pushed(&ids)?;
-        pushed += ids.len();
+pub fn run_once(store: &Store) -> Result<Outcome, Interrupted> {
+    let mut done = Outcome::default();
+    match exchange(store, &mut done) {
+        Ok(()) => Ok(done),
+        Err(error) => Err(Interrupted { error, done }),
     }
 }
 
-fn pull(store: &Store, client: &Client) -> ApiResult<usize> {
-    let mut pulled = 0;
+fn exchange(store: &Store, done: &mut Outcome) -> ApiResult<()> {
+    let Some(session) = store.session()? else { return Ok(()) };
+    let client = Client::new(session.server())?;
+    client.check_version()?;
+    push(&session, &client, &mut done.pushed)?;
+    pull(&session, &client, &mut done.pulled)?;
+    session.set_last_synced_at(now_ms())
+}
+
+fn push(session: &Session, client: &Client, pushed: &mut usize) -> ApiResult<()> {
     loop {
-        let after = store.cursor()?;
-        let page = client.pull(after, BATCH_EVENTS)?;
-        pulled += store.apply_remote(&page.events, page.cursor)?;
-        if !page.has_more {
-            return Ok(pulled);
+        let batch = within_size(session.pending_events(BATCH_EVENTS)?, BATCH_BYTES);
+        if batch.is_empty() {
+            return Ok(());
         }
-        if page.cursor <= after {
-            return Err(ApiError::internal("The server keeps sending the same data. Restart it, then sync again."));
+        let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
+        client.push(batch)?;
+        session.mark_pushed(&ids)?;
+        *pushed += ids.len();
+    }
+}
+
+fn pull(session: &Session, client: &Client, pulled: &mut usize) -> ApiResult<()> {
+    loop {
+        let page = client.pull(session.cursor()?, BATCH_EVENTS)?;
+        *pulled += session.apply_remote(&page.events, page.cursor)?;
+        if let Some(problem) = page.problem {
+            return Err(problem);
+        }
+        if !page.has_more {
+            return Ok(());
         }
     }
 }

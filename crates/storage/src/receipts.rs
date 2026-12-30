@@ -114,7 +114,7 @@ fn too_large() -> ApiError {
 fn price_lines(tx: &Connection, sale: &[SaleLine], default_rate: u32) -> Result<Vec<ReceiptLine>> {
     sale.iter()
         .map(|line| {
-            let item = items::live(tx, &line.item_id)?;
+            let item = items::for_sale(tx, &line.item_id)?;
             Ok(ReceiptLine {
                 item_id: item.id,
                 name: item.name,

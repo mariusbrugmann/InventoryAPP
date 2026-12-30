@@ -5,9 +5,9 @@ mod items;
 mod receipts;
 mod settings;
 
-use inv_core::sync::{SyncEvent, SyncOp};
+use inv_core::sync::{RegisterResponse, SyncEvent, SyncOp};
 use inv_core::*;
-use inv_storage::Store;
+use inv_storage::{NewServer, Store};
 use serde_json::{Map, Value};
 
 fn store() -> Store {
@@ -93,4 +93,15 @@ fn delta_event(id: &str, item_id: &str, delta: i64) -> SyncEvent {
         at: now_ms(),
     };
     event(id, now_ms(), op)
+}
+
+/// Connects to a server that has nothing this register has not read.
+fn set_server(s: &Store, store_id: &str, code: &str, joining_existing: bool) -> Settings {
+    let reply = RegisterResponse { store_id: store_id.into(), register_code: code.into() };
+    let cursor = s.cursor_for(store_id).unwrap();
+    s.set_server(s.generation(), &NewServer { args: &server(), reply: &reply, joining_existing, events: &[], cursor }).unwrap()
+}
+
+fn server() -> ServerArgs {
+    ServerArgs { url: "http://10.0.0.2:4780".into(), token: "very-secret-token".into() }
 }

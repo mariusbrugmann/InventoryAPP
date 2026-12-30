@@ -1,10 +1,13 @@
+mod gate;
+
+use gate::{gate, Fate};
 use inv_core::sync::{RegisterResponse, SyncEvent, SyncOp};
 use inv_core::*;
-use inv_storage::Store;
+use inv_storage::{NewServer, Store};
 use inv_sync::{connect, run_once, Outcome};
 use inv_sync_server::{BackgroundServer, EventLog};
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -30,7 +33,9 @@ impl Server {
         ServerArgs { url: self.http.url(), token: TOKEN.into() }
     }
     fn join(&self, store: &Store) -> Settings {
-        connect(store, &self.args()).unwrap()
+        connect(store, &self.args()).unwrap();
+        run_once(store).unwrap();
+        store.settings().unwrap()
     }
 }
 
@@ -168,46 +173,22 @@ fn a_register_whose_clock_runs_ahead_does_not_win_forever() {
     assert_eq!(a.item(&tea.id).unwrap().brand, "Later");
 }
 
-/// Passes requests on; while `drop_replies` is set, the caller never hears back.
-fn flaky_proxy(target: String, drop_replies: Arc<AtomicBool>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for client in listener.incoming() {
-            let mut client = client.unwrap();
-            let mut upstream = TcpStream::connect(target.trim_start_matches("http://")).unwrap();
-            let mut requests = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut requests.0, &mut requests.1);
-                let _ = requests.1.shutdown(Shutdown::Write);
-            });
-            let drop_replies = drop_replies.clone();
-            std::thread::spawn(move || {
-                let mut buffer = [0; 65536];
-                while let Ok(n @ 1..) = upstream.read(&mut buffer) {
-                    if drop_replies.load(Ordering::SeqCst) || client.write_all(&buffer[..n]).is_err() {
-                        break;
-                    }
-                }
-                let _ = client.shutdown(Shutdown::Both);
-            });
-        }
-    });
-    url
-}
-
 #[test]
 fn a_push_whose_reply_was_lost_does_not_count_twice() {
     let server = Server::start();
     let lossy = Arc::new(AtomicBool::new(false));
     let a = named_store("Shop");
-    let url = flaky_proxy(server.http.url(), lossy.clone());
+    let lose = lossy.clone();
+    let url = gate(server.http.url(), move |line| {
+        if lose.load(Ordering::SeqCst) && line.starts_with("POST") { Fate::LoseReply } else { Fate::Pass }
+    });
     connect(&a, &ServerArgs { url, token: TOKEN.into() }).unwrap();
+    run_once(&a).unwrap();
     let tea = a.create_item(&draft("Tea"), 20).unwrap();
     adjust(&a, &tea.id, -3);
 
     lossy.store(true, Ordering::SeqCst);
-    assert_eq!(run_once(&a).unwrap_err().kind, ErrorKind::Network);
+    assert_eq!(run_once(&a).unwrap_err().error.kind, ErrorKind::Network);
     assert_eq!(a.pending_count().unwrap(), 3);
     let b = store();
     server.join(&b);
@@ -225,7 +206,8 @@ fn a_taken_register_code_is_replaced() {
     let code = server.join(&a).register_code;
     // Claims A's code on the server the way a register that drew the same one would.
     let clash = RegisterResponse { store_id: "elsewhere".into(), register_code: code.clone() };
-    b.set_server(&server.args(), &clash, false).unwrap();
+    let elsewhere = NewServer { args: &server.args(), reply: &clash, joining_existing: false, events: &[], cursor: 0 };
+    b.set_server(b.generation(), &elsewhere).unwrap();
     let given = server.join(&b).register_code;
     assert_ne!(given, code);
     let tea = a.create_item(&draft("Tea"), 0).unwrap();
@@ -323,21 +305,68 @@ fn a_new_server_receives_the_whole_store() {
     assert_eq!(a.item(&tea.id).unwrap().quantity, 25);
 }
 
+fn push_raw(server: &Server, event_id: &str, op: serde_json::Value) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
+    let event = serde_json::json!({ "event_id": event_id, "device_id": "d", "hlc": "1735000000000-00000-d", "op": op });
+    let request = agent.post(format!("{}/v1/events", server.http.url())).header("authorization", format!("Bearer {TOKEN}"));
+    request.send_json(serde_json::json!({ "events": [event] })).unwrap();
+}
+
 #[test]
-fn an_unreadable_event_does_not_block_the_rest() {
+fn a_damaged_event_does_not_block_the_rest() {
     let server = Server::start();
     let a = named_store("Shop");
     server.join(&a);
-    let odd = r#"{"events":[
-        {"event_id":"x1","device_id":"d","hlc":"1735000000000-00000-d","op":{"type":"from_the_future"}},
-        {"event_id":"x2","device_id":"d","hlc":"1735000000000-00001-d","op":{"type":"item_fields","item_id":"i","fields":{"name":"Fine","glow":1}}}
-    ]}"#;
-    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
-    let push = agent.post(format!("{}/v1/events", server.http.url())).header("authorization", format!("Bearer {TOKEN}"));
-    push.content_type("application/json").send(odd).unwrap();
+    push_raw(&server, "x1", serde_json::json!({ "type": "stock_delta", "delta": "many" }));
+    push_raw(&server, "x2", serde_json::json!({ "type": "item_fields", "item_id": "i", "fields": { "name": "Fine", "glow": 1 } }));
     assert_eq!(run_once(&a).unwrap(), Outcome { pushed: 0, pulled: 1 });
     assert_eq!(a.item("i").unwrap().name, "Fine");
     assert_eq!(run_once(&a).unwrap(), Outcome::default());
+}
+
+#[test]
+fn an_event_from_a_newer_app_stops_the_sync_there() {
+    let server = Server::start();
+    let (a, b) = (named_store("Shop"), named_store("Mine"));
+    server.join(&a);
+    push_raw(&server, "x1", serde_json::json!({ "type": "item_fields", "item_id": "i", "fields": { "name": "Before" } }));
+    push_raw(&server, "x2", serde_json::json!({ "type": "loyalty_points", "points": 5 }));
+    push_raw(&server, "x3", serde_json::json!({ "type": "item_fields", "item_id": "j", "fields": { "name": "After" } }));
+    let cursor = a.cursor().unwrap();
+    for pulled in [1, 0] {
+        let stopped = run_once(&a).unwrap_err();
+        assert_eq!((stopped.error.kind, stopped.done.pulled), (ErrorKind::Conflict, pulled));
+        assert!(stopped.error.message.contains("Update the app"));
+    }
+    assert_eq!((a.cursor().unwrap(), a.item("j").is_err()), (cursor, true));
+
+    let before = (b.settings().unwrap(), b.pending_count().unwrap());
+    assert!(connect(&b, &server.args()).unwrap_err().message.contains("Update the app"));
+    assert_eq!((b.settings().unwrap(), b.pending_count().unwrap()), before);
+}
+
+#[test]
+fn a_server_with_another_protocol_is_not_synced_with() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for protocol in [2, 0] {
+            let (mut client, _) = listener.accept().unwrap();
+            let _ = client.read(&mut [0; 4096]);
+            let body = format!(r#"{{"service":"inventory-sync","protocol":{protocol}}}"#);
+            let _ = write!(client, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let a = named_store("Shop");
+    let reply = RegisterResponse { store_id: "S".into(), register_code: "AA".into() };
+    let args = ServerArgs { url, token: TOKEN.into() };
+    let new = NewServer { args: &args, reply: &reply, joining_existing: false, events: &[], cursor: 0 };
+    a.set_server(a.generation(), &new).unwrap();
+    for hint in ["Update the app", "Update the server"] {
+        let e = run_once(&a).unwrap_err().error;
+        assert_eq!(e.kind, ErrorKind::Conflict);
+        assert!(e.message.contains(hint), "{}", e.message);
+    }
 }
 
 #[test]
@@ -371,7 +400,7 @@ fn failures_say_what_is_wrong() {
     drop(server);
     assert_eq!(inv_sync::test(&args).unwrap_err().kind, ErrorKind::Network);
     s.create_item(&draft("Offline"), 1).unwrap();
-    assert_eq!(run_once(&s).unwrap_err().kind, ErrorKind::Network);
+    assert_eq!(run_once(&s).unwrap_err().error.kind, ErrorKind::Network);
     assert_eq!(s.pending_count().unwrap(), 2);
     assert_eq!(inv_sync::test(&ServerArgs { url: "http://shop.example.com".into(), ..args }).unwrap_err().field.as_deref(), Some("url"));
 }

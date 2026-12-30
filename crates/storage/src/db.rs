@@ -3,6 +3,7 @@ use crate::{schema, settings};
 use inv_core::{ApiError, ApiResult};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -14,6 +15,8 @@ struct Inner {
     conn: Mutex<Connection>,
     path: Option<PathBuf>,
     device_id: String,
+    /// Counts changes of server and restores, so work begun before one can tell.
+    generation: AtomicU64,
 }
 
 impl Store {
@@ -37,12 +40,22 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let device_id = settings::ensure_identity(&tx)?;
         tx.commit()?;
-        Ok(Store(Arc::new(Inner { conn: Mutex::new(conn), path, device_id })))
+        Ok(Store(Arc::new(Inner { conn: Mutex::new(conn), path, device_id, generation: AtomicU64::new(0) })))
     }
 
     /// Identifies this installation. Stays the same when a backup is restored.
     pub fn device_id(&self) -> String {
         self.0.device_id.clone()
+    }
+
+    /// Differs after a connect, a disconnect or a restore.
+    pub fn generation(&self) -> u64 {
+        self.0.generation.load(Ordering::SeqCst)
+    }
+
+    /// Cancels the running sync. Call while holding the connection, together with the change.
+    pub(crate) fn start_generation(&self) {
+        self.0.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn device(&self) -> &str {

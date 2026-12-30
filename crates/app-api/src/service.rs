@@ -54,6 +54,14 @@ impl Service {
         result
     }
 
+    /// For changes of the connection, or of everything at once.
+    fn replaced<T>(&self, result: ApiResult<T>) -> ApiResult<T> {
+        if result.is_ok() {
+            self.syncer.start_run();
+        }
+        result
+    }
+
     fn receipt_printer(&self) -> ApiResult<(Settings, ReceiptPrinter)> {
         let settings = self.store.settings()?;
         let printer = settings.receipt_printer.clone().ok_or_else(|| {
@@ -90,8 +98,10 @@ impl AppApi for Service {
     fn setup_complete(&self, args: SetupArgs) -> ApiResult<Settings> {
         // Connect first: a wrong token must leave the wizard open, not a half-made store.
         if let Some(server) = &args.server {
-            let _guard = self.syncer.exclusive();
             let joined = inv_sync::test(server)?.store_name;
+            if joined.is_none() {
+                self.store.check_setup(&args)?;
+            }
             inv_sync::connect(&self.store, server)?;
             if let Some(store_name) = joined {
                 let shared = self.store.settings()?;
@@ -102,10 +112,10 @@ impl AppApi for Service {
                     default_tax_rate_bp: shared.default_tax_rate_bp,
                     ..args.clone()
                 };
-                return self.wrote(self.store.complete_setup(&args));
+                return self.replaced(self.store.complete_setup(&args));
             }
         }
-        self.wrote(self.store.complete_setup(&args))
+        self.replaced(self.store.complete_setup(&args))
     }
 
     fn settings_update(&self, patch: SettingsPatch) -> ApiResult<Settings> {
@@ -121,18 +131,13 @@ impl AppApi for Service {
     }
 
     fn server_connect(&self, args: ServerArgs) -> ApiResult<Settings> {
-        let settings = {
-            let _guard = self.syncer.exclusive();
-            inv_sync::connect(&self.store, &args)?
-        };
-        self.syncer.nudge();
+        let settings = self.replaced(inv_sync::connect(&self.store, &args))?;
         self.host.emit(AppEvent::DataChanged);
         Ok(settings)
     }
 
     fn server_disconnect(&self, _: Empty) -> ApiResult<Settings> {
-        let _guard = self.syncer.exclusive();
-        self.wrote(self.store.clear_server())
+        self.replaced(self.store.clear_server())
     }
 
     fn sync_now(&self, _: Empty) -> ApiResult<SyncStatus> {
@@ -311,11 +316,7 @@ impl AppApi for Service {
         let Some(path) = self.host.pick_backup() else {
             return Ok(false);
         };
-        {
-            let _guard = self.syncer.exclusive();
-            self.store.restore_from(&path)?;
-        }
-        self.syncer.nudge();
+        self.replaced(self.store.restore_from(&path))?;
         self.host.emit(AppEvent::SettingsChanged { settings: self.store.settings()? });
         self.host.emit(AppEvent::DataChanged);
         Ok(true)

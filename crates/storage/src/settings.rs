@@ -1,20 +1,26 @@
 use crate::error::Result;
-use crate::{clock, events, items, rules, Store};
+use crate::{clock, events, items, rules, sync_state, Store};
 use inv_core::sync::SyncOp;
 use inv_core::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 pub const DEVICE_ID: &str = "device_id";
 pub const REGISTER_CODE: &str = "register_code";
 pub const SERVER_URL: &str = "server_url";
 pub const SERVER_TOKEN: &str = "server_token";
 const DEVICE_NAME: &str = "device_name";
+/// Stay with the PC when a backup is restored on it.
+pub const DEVICE_ONLY: [&str; 10] = [
+    DEVICE_ID, REGISTER_CODE, SERVER_URL, SERVER_TOKEN, DEVICE_NAME,
+    "lookup_enabled", "auto_print", "theme", "receipt_printer", "label_printer",
+];
 
 /// Clock entity for everything carried by `StoreFields`.
-pub const STORE: &str = "store";
+const STORE: &str = "store";
 /// `StoreFields` keys `device:<id>` carry register names, for stock history.
 const DEVICE_PREFIX: &str = "device:";
 
@@ -119,6 +125,16 @@ pub fn apply_store_fields(tx: &Connection, fields: &Map<String, Value>, hlc: &st
     Ok(())
 }
 
+/// Forgets this register's say in the shared settings, so the server's win whatever their
+/// age. The current values stay in use until then, except the template: it is the one
+/// setting the server may never have been given.
+pub fn drop_shared(tx: &Connection) -> Result<()> {
+    tx.execute("DELETE FROM sync_events WHERE json_extract(op, '$.type') = 'store_fields'", [])?;
+    tx.execute("DELETE FROM field_clocks WHERE entity = ?1", [STORE])?;
+    tx.execute("DELETE FROM settings WHERE key = 'template'", [])?;
+    Ok(())
+}
+
 /// The value in its stored form, or None for unknown fields and values that break the rules.
 fn store_value(key: &str, value: &Value) -> Option<Value> {
     fn checked<T: DeserializeOwned, U: Serialize>(value: &Value, rule: impl Fn(T) -> ApiResult<U>) -> Option<Value> {
@@ -166,7 +182,24 @@ fn set_field(fields: &mut Map<String, Value>, key: &str, value: impl Serialize) 
     Ok(())
 }
 
+fn setup_fields(args: &SetupArgs) -> Result<Map<String, Value>> {
+    let mut shared = Map::new();
+    set_field(&mut shared, "store_name", rules::store_name(&args.store_name)?)?;
+    set_field(&mut shared, "currency", rules::currency(&args.currency)?)?;
+    let key = "default_low_stock_threshold";
+    set_field(&mut shared, key, rules::threshold(key, args.default_low_stock_threshold)?)?;
+    let key = "default_tax_rate_bp";
+    set_field(&mut shared, key, rules::tax(key, args.default_tax_rate_bp)?)?;
+    Ok(shared)
+}
+
 impl Store {
+    /// Finds mistakes in the wizard's answers before anything is connected or saved.
+    pub fn check_setup(&self, args: &SetupArgs) -> ApiResult<()> {
+        setup_fields(args)?;
+        Ok(())
+    }
+
     pub fn settings(&self) -> ApiResult<Settings> {
         self.read(load)
     }
@@ -179,7 +212,7 @@ impl Store {
             }
             if let Some(v) = &patch.currency {
                 let currency = rules::currency(v)?;
-                items::rescale_prices(tx, self.device(), load(tx)?.currency.decimals, currency.decimals)?;
+                items::rescale_prices(tx, self.device(), load(tx)?.currency.decimals, currency.decimals, &HashSet::new())?;
                 set_field(&mut shared, "currency", currency)?;
             }
             if let Some(v) = patch.default_low_stock_threshold {
@@ -218,16 +251,18 @@ impl Store {
         })
     }
 
-    /// Finishes the first-launch wizard. `args.server` is handled by `inv_sync::connect`.
+    /// Finishes the first-launch wizard. With a server, `inv_sync::connect` ran before this.
+    /// Without one the store ends up local, even if an earlier try had connected; coming
+    /// back to that server later counts as joining it.
     pub fn complete_setup(&self, args: &SetupArgs) -> ApiResult<Settings> {
         self.write(|tx| {
-            let mut shared = Map::new();
-            set_field(&mut shared, "store_name", rules::store_name(&args.store_name)?)?;
-            set_field(&mut shared, "currency", rules::currency(&args.currency)?)?;
-            let key = "default_low_stock_threshold";
-            set_field(&mut shared, key, rules::threshold(key, args.default_low_stock_threshold)?)?;
-            let key = "default_tax_rate_bp";
-            set_field(&mut shared, key, rules::tax(key, args.default_tax_rate_bp)?)?;
+            let shared = setup_fields(args)?;
+            if args.server.is_none() && sync_state::server_store_id(tx)?.is_some() {
+                self.start_generation();
+                sync_state::forget_server(tx)?;
+                sync_state::forget_progress(tx)?;
+                tx.execute("UPDATE sync_cursor SET server_store_id = NULL, last_synced_at = NULL", [])?;
+            }
             record_changed(tx, self.device(), shared)?;
             if args.receipt_printer.is_some() {
                 put(tx, "receipt_printer", &args.receipt_printer)?;
