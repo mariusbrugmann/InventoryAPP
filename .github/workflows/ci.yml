@@ -48,7 +48,7 @@ jobs:
             target/release/inv-sync-server.exe
           if-no-files-found: error
 
-  # Push a tag such as v0.1.0 to publish. Its notes are in docs/releases.
+  # Push a tag such as v0.1.0, or make a release with that tag on GitHub, to publish. Its notes are in docs/releases.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test, windows]
@@ -71,5 +71,12 @@ jobs:
           cd out
           mv *-setup.exe "Inventory-App-${TAG#v}-setup.exe"
           sha256sum *.exe | tee SHA256SUMS.txt
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "Inventory App ${TAG#v}" --notes-file "../docs/releases/$TAG.md" *
+          export GH_REPO="$GITHUB_REPOSITORY"
+          about=(--title "Inventory App ${TAG#v}" --notes-file "../docs/releases/$TAG.md" --prerelease)
+          # Making the release on GitHub's website also makes the tag, so it may exist already.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" "${about[@]}"
+            gh release upload "$TAG" --clobber *
+          else
+            gh release create "$TAG" --verify-tag "${about[@]}" *
+          fi
