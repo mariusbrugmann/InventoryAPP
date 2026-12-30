@@ -394,10 +394,11 @@ fn a_reply_that_arrives_after_disconnecting_is_ignored() {
     t.call("server_connect", slow);
     t.sync();
     let other = shop_member(&args);
+    // Before there is anything to fetch: the timer may sync at any moment.
+    hold.store(true, Ordering::SeqCst);
     let id = other.add("Tea", Value::Null, 4);
     other.sync();
 
-    hold.store(true, Ordering::SeqCst);
     t.add("Own", Value::Null, 0);
     eventually("a pull is waiting", || held.load(Ordering::SeqCst));
     t.call("server_disconnect", json!({}));
@@ -411,22 +412,30 @@ fn a_reply_that_arrives_after_disconnecting_is_ignored() {
 fn a_page_that_arrived_before_the_line_dropped_is_shown() {
     let (_dir, _server, args) = server();
     let original = shop("Original", &args);
-    let (failing, pulls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
-    let (on, n) = (failing.clone(), pulls.clone());
+    let pages = Arc::new(AtomicUsize::new(usize::MAX));
+    let left = pages.clone();
     let flaky = behind(&args, move |line| {
-        let is_pull = on.load(Ordering::SeqCst) && line.starts_with("GET /v1/events");
-        if is_pull && n.fetch_add(1, Ordering::SeqCst) > 0 { Fate::Drop } else { Fate::Pass }
+        let is_pull = line.starts_with("GET /v1/events");
+        if is_pull && left.load(Ordering::SeqCst) == 0 {
+            return Fate::Drop;
+        }
+        if is_pull {
+            left.fetch_sub(1, Ordering::SeqCst);
+        }
+        Fate::Pass
     });
     let t = till();
     t.setup("ignored", flaky);
     t.sync();
+    // Before there is anything to fetch: the timer may sync at any moment.
+    pages.store(0, Ordering::SeqCst);
     let id = original.add("Tea", Value::Null, 0);
     for _ in 0..600 {
         original.call("stock_adjust", json!({"item_id": id, "delta": 1, "reason": "manual", "note": null}));
     }
     original.sync();
     let before = t.count_events(&AppEvent::DataChanged);
-    failing.store(true, Ordering::SeqCst);
+    pages.store(1, Ordering::SeqCst);
     assert_eq!(t.sync()["state"], "offline");
     assert!(t.quantity(&id) > 0);
     assert!(t.count_events(&AppEvent::DataChanged) > before);
