@@ -12,7 +12,7 @@
 
 ## Install
 
-Download `inventory-app-windows` from the latest [CI run](../../actions/workflows/ci.yml) and run the installer. It needs no administrator rights. It is not code-signed, so Windows may say "Unknown publisher": choose **More info**, then **Run anyway**.
+Download the file ending in `-setup.exe` from [Releases](../../releases) and run it. It needs no administrator rights. It is not code-signed, so Windows may say "Unknown publisher": choose **More info**, then **Run anyway**.
 
 Data is kept in `%LOCALAPPDATA%\io.github.mariusbrugmann.inventoryapp`. Settings, Backup makes a copy you can restore.
 
