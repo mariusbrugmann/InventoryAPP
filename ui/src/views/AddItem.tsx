@@ -9,7 +9,7 @@ import { formatCount, parseCount, parseMoney } from "../lib/money";
 import { currency, openSettings, say, store } from "../state/app";
 import { draftField, emptyDraft, forDecimals, readDraft, type Draft, type DraftErrors, type DraftField } from "../state/draft";
 import { useScans } from "../state/scans";
-import { bump, liveCount, refreshStock, showAdd, showItem } from "../state/stock";
+import { bump, itemByBarcode, liveCount, refreshStock, showAdd, showItem } from "../state/stock";
 import { useFaultFocus } from "./faults";
 import { guardPane, leavePane } from "./leave";
 
@@ -64,7 +64,7 @@ export function AddItem({ barcode }: { barcode: string }) {
     if (stale.size) setDraft((d) => ({ ...d, ...Object.fromEntries([...stale].map((f) => [f, ""])) }));
     setLookup({ state: "looking" });
     try {
-      const item = await call("item_by_barcode", { code });
+      const item = await itemByBarcode(code);
       if (!current()) return;
       if (item) return setLookup({ state: "exists", item });
       const result = await call("barcode_lookup", { code });

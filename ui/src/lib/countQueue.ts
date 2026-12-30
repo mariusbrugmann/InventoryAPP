@@ -1,23 +1,23 @@
 // One item's stock count while someone is clicking. Shows the new count at once, sends clicks
-// together, and puts the count back when a change could not be saved.
+// together, and puts the count back when a change could not be saved. Clicks travel as a
+// difference and a typed count as the number itself, in the order they were made.
 import type { StockReason } from "../ipc/client";
 
 export interface Saved {
   quantity: number;
 }
 
-interface Change {
-  delta: number;
-  reason: StockReason;
-}
+export type Change = { kind: "bump"; delta: number; reason: StockReason } | { kind: "count"; quantity: number };
 
 export interface CountQueueOptions<T extends Saved> {
-  send: (delta: number, reason: StockReason) => Promise<T>;
+  send: (change: Change) => Promise<T>;
   onChange: () => void;
   onSaved: (saved: T) => void;
   onError: (error: unknown) => void;
   waitMs?: number;
 }
+
+const apply = (n: number, c: Change): number => (c.kind === "count" ? c.quantity : n + c.delta);
 
 export class CountQueue<T extends Saved> {
   private waiting: Change[] = [];
@@ -31,7 +31,7 @@ export class CountQueue<T extends Saved> {
 
   /** What to show. */
   get value(): number {
-    return this.waiting.reduce((sum, c) => sum + c.delta, this.confirmed + (this.inFlight?.delta ?? 0));
+    return (this.inFlight ? [this.inFlight, ...this.waiting] : this.waiting).reduce(apply, this.confirmed);
   }
 
   get busy(): boolean {
@@ -40,25 +40,25 @@ export class CountQueue<T extends Saved> {
 
   bump(delta: number, reason: StockReason = "manual"): void {
     const last = this.waiting.at(-1);
-    if (last?.reason === reason) last.delta += delta;
-    else this.waiting.push({ delta, reason });
-    this.waiting = this.waiting.filter((c) => c.delta !== 0);
+    if (last?.kind === "bump" && last.reason === reason) last.delta += delta;
+    else this.waiting.push({ kind: "bump", delta, reason });
+    this.waiting = this.waiting.filter((c) => c.kind === "count" || c.delta !== 0);
     this.opts.onChange();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), this.opts.waitMs ?? 300);
   }
 
-  /** Someone counted the shelf and typed what is there. */
+  /** Someone counted the shelf and typed what is there. Sent even when it matches: the number shown may be old. */
   count(quantity: number): void {
-    const delta = quantity - this.value;
-    if (delta === 0) return;
-    this.bump(delta, "count");
+    if (this.waiting.at(-1)?.kind === "count") this.waiting.pop();
+    this.waiting.push({ kind: "count", quantity });
+    this.opts.onChange();
     void this.flush();
   }
 
-  /** A fresh value from a list or another register. Ignored while our own change is on its way. */
+  /** A fresh value from the backend. Our own changes come first; their answer brings the count along. */
   observe(quantity: number): void {
-    if (this.inFlight || quantity === this.confirmed) return;
+    if (this.busy || quantity === this.confirmed) return;
     this.confirmed = quantity;
     this.opts.onChange();
   }
@@ -70,7 +70,7 @@ export class CountQueue<T extends Saved> {
     if (!next) return;
     this.inFlight = next;
     try {
-      const saved = await this.opts.send(next.delta, next.reason);
+      const saved = await this.opts.send(next);
       this.confirmed = saved.quantity;
       this.inFlight = null;
       this.opts.onChange();

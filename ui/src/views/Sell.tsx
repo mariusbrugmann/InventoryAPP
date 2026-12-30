@@ -5,10 +5,10 @@ import { ReceiptPaper } from "../components/ReceiptPaper";
 import { Stepper } from "../components/Stepper";
 import { call, errorText, type Item, type PaymentMethod, type Receipt, type ReceiptLayout } from "../ipc/client";
 import { formatCount, formatMoney, formatPlain } from "../lib/money";
-import { currency, dataVersion, openSettings, store } from "../state/app";
-import { addLine, changeLine, clearSale, issued, lastLine, lines, note, payment, priceOf, removeLine, total, type Line } from "../state/sale";
+import { currency, dataVersion, openSettings, say, store } from "../state/app";
+import { addLine, changeLine, issued, issueSale, lastLine, lines, note, payment, priceOf, print, removeLine, total, type Line } from "../state/sale";
 import { useScans } from "../state/scans";
-import { refreshStock } from "../state/stock";
+import { findItems, getItem, itemByBarcode, refreshStock } from "../state/stock";
 import { receipts } from "./Receipts";
 
 export const PAYMENTS: Array<{ value: PaymentMethod; label: string }> = [
@@ -29,7 +29,7 @@ export function Sell() {
   };
   const byCode = async (code: string) => {
     try {
-      const item = await call("item_by_barcode", { code });
+      const item = await itemByBarcode(code);
       if (item) add(item);
       else setProblem(`No item has the barcode ${code}. Add it in Stock first.`);
       return item !== null;
@@ -92,10 +92,7 @@ function ItemSearch(p: {
   const [error, setError] = useState<string | null>(null);
   const asked = useRef("");
 
-  const find = async (q: string): Promise<Item[]> => {
-    const page = await call("inventory_list", { filter: "all", search: q, category: null, sort: "name", limit: 8, offset: 0 });
-    return page.items;
-  };
+  const find = (q: string) => findItems(q, 8);
   useEffect(() => {
     const q = text.trim();
     asked.current = q;
@@ -247,13 +244,16 @@ function Till({ onIssued }: { onIssued: () => void }) {
   const { outcome, run } = useOutcome();
   const issue = () =>
     run(async () => {
-      const receipt = await call("sale_create", {
-        lines: lines.value.map((l) => ({ item_id: l.item.id, quantity: l.quantity, unit_price_minor: priceOf(l) ?? l.item.price_minor })),
-        payment: payment.value,
-        note: note.value.trim() || null,
-      });
-      clearSale();
-      issued.value = receipt;
+      const next = await issueSale((sold, text) =>
+        call("sale_create", {
+          lines: sold.map((l) => ({ item_id: l.item.id, quantity: l.quantity, unit_price_minor: priceOf(l) ?? l.item.price_minor })),
+          payment: payment.value,
+          note: text || null,
+        }),
+      );
+      if (!next) return null;
+      if (next.length) 
+        say(`${next.join(", ")} ${next.length === 1 ? "was" : "were"} scanned while the receipt was being issued, and ${next.length === 1 ? "is" : "are"} on the next sale.`);
       onIssued();
       refreshStock();
       void receipts.reload(true);
@@ -303,17 +303,24 @@ function Till({ onIssued }: { onIssued: () => void }) {
 function Issued({ receipt, onNew }: { receipt: Receipt; onNew: () => void }) {
   const [layout, setLayout] = useState<ReceiptLayout | null>(null);
   const { outcome, run } = useOutcome();
-  const [printed, setPrinted] = useState(false);
   const hasPrinter = store.value.receipt_printer !== null;
-  const print = () =>
+  const send = () =>
     run(async () => {
-      await call("receipt_print", { id: receipt.id });
-      setPrinted(true);
+      // Only the first print belongs to the sale and may open the cash drawer.
+      const new_sale = print.peek() === "none" || print.peek() === "failed";
+      print.value = "sending";
+      try {
+        await call("receipt_print", { id: receipt.id, new_sale });
+      } catch (e) {
+        if (issued.peek()?.id === receipt.id) print.value = new_sale ? "failed" : "done";
+        throw e;
+      }
+      if (issued.peek()?.id === receipt.id) print.value = "done";
       return "Receipt printed";
     });
   useEffect(() => {
     call("receipt_layout", { id: receipt.id }).then(setLayout, () => {});
-    if (store.peek().auto_print && hasPrinter) void print();
+    if (store.peek().auto_print && hasPrinter && print.peek() === "none") void send();
   }, [receipt.id]);
   return (
     <div class="till issued">
@@ -329,11 +336,11 @@ function Issued({ receipt, onNew }: { receipt: Receipt; onNew: () => void }) {
             onNew();
           }}
         >
-          New sale
+          {lines.value.length ? "Next sale" : "New sale"}
         </Button>
         {hasPrinter ? (
-          <Button busyLabel="Printing" onClick={print}>
-            {printed ? "Print again" : "Print"}
+          <Button busyLabel="Printing" onClick={send}>
+            {print.value === "done" ? "Print again" : "Print"}
           </Button>
         ) : (
           <Button onClick={() => openSettings("printers")}>Set up printer</Button>
@@ -349,7 +356,7 @@ function Issued({ receipt, onNew }: { receipt: Receipt; onNew: () => void }) {
 export function refreshSaleItems(): void {
   if (dataVersion.peek() === 0) return;
   for (const l of lines.peek())
-    void call("item_get", { id: l.item.id }).then(
+    void getItem(l.item.id).then(
       (item) => (lines.value = lines.value.map((x) => (x.item.id === item.id ? { ...x, item } : x))),
       () => {},
     );

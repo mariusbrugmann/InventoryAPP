@@ -24,6 +24,7 @@ const make = async (name, price_minor, quantity, over = {}) => {
 const LONG = "Økologisk kaffe hele bønner fra Guatemala mørkristet uden tilsætning, pose ";
 await make("Kaffe", 4950, 9, { barcode: "5701234567899" });
 await make("Mælk", 1650, 9);
+const rare = await make("Zz sjælden", 1000, 10, { barcode: "5709999999992" });
 await make(`${LONG}1000 g`, 123456789, 3);
 await make("Økologiske hele kaffebønner fra Guatemala mørkristet uden smagsstoffer", 4950, 9);
 await make(`${LONG}2000 g`, 123456789, 3);
@@ -329,6 +330,136 @@ await check("H1: new decimals ask first and convert, a new name does not", async
   await nav("Sell");
   await until("an untouched price follows", async () => (await page.getByLabel("Price of Kaffe").inputValue()) === "50");
   assert.equal(await page.getByLabel("Price of Mælk").inputValue(), "", "a typed price is asked for again");
+});
+
+// ---- found in the code review ----
+
+const stockOf = async (id) => (await ipc("item_get", { id })).quantity;
+const sellElsewhere = (item, quantity) =>
+  ipc("sale_create", { lines: [{ item_id: item.id, quantity, unit_price_minor: item.price_minor }], payment: "card", note: null });
+/** Changes from another till reach this window only when it asks. */
+const quiet = (on) => (on ? page.route("**/events", (r) => r.abort()) : page.unroute("**/events"));
+
+await check("R1: a scan of an item outside the list shows what is in stock now, and a typed count is absolute", async () => {
+  await quiet(true);
+  await fresh();
+  await searchBox().fill("Mælk");
+  await until("filtered", async () => (await page.locator(".stock-row").count()) < 5);
+  const pane = page.locator(".pane .count-line input");
+  const scanIt = async () => {
+    for (const c of "5709999999992") await page.keyboard.press(c);
+    await page.keyboard.press("Enter");
+    await page.locator(".pane .label-name", { hasText: "Zz sjælden" }).waitFor();
+  };
+  await scanIt();
+  assert.equal(await pane.inputValue(), "10");
+  await page.keyboard.press("Escape");
+  await sellElsewhere(rare, 3);
+  await scanIt();
+  await until("7 shown", async () => (await pane.inputValue()) === "7");
+  // Sold again while the pane is open: the number shown is old now, the one typed is not.
+  await sellElsewhere(rare, 2);
+  await pane.click();
+  await page.waitForTimeout(60);
+  await human("4");
+  await page.keyboard.press("Enter");
+  await until("4 in stock", async () => (await stockOf(rare.id)) === 4);
+  // Clicks, a count, clicks: in that order.
+  await page.locator(".pane .count-line").getByRole("button", { name: "One more" }).click();
+  await pane.click();
+  await page.waitForTimeout(60);
+  await human("20");
+  await page.keyboard.press("Enter");
+  await page.locator(".pane .count-line").getByRole("button", { name: "One less" }).click();
+  await until("19 in stock", async () => (await stockOf(rare.id)) === 19);
+  // A number that was only looked at is not a count.
+  await pane.click();
+  await sellElsewhere(rare, 1);
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(500);
+  assert.equal(await stockOf(rare.id), 18);
+  await quiet(false);
+});
+
+await check("R1: a scan with the keyboard in the count field changes no count", async () => {
+  await fresh();
+  const [milk] = (await list({ search: "Mælk" })).items;
+  await searchBox().fill("Mælk");
+  await until("filtered", async () => (await page.locator(".stock-row").count()) < 5);
+  await page.locator(".open").first().click();
+  await page.locator(".pane .count-line input").click();
+  await page.waitForTimeout(60);
+  await sellElsewhere(milk, 1);
+  const before = await stockOf(milk.id);
+  for (const c of "5709999999992") await page.keyboard.press(c);
+  await page.keyboard.press("Enter");
+  await page.locator(".pane .label-name", { hasText: "Zz sjælden" }).waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await stockOf(milk.id), before);
+});
+
+await check("R8: a scan while the receipt is being issued goes to the next sale", async () => {
+  await fresh();
+  await sell("Mælk");
+  await page.locator(".sale-row").waitFor();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  await page.route("**/ipc/sale_create", async (r) => (await gate, r.continue()));
+  await page.getByRole("button", { name: "Issue receipt" }).click();
+  const code = "5709999999992";
+  for (const c of code) await page.keyboard.press(c);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  release();
+  await page.getByRole("heading", { name: /issued/ }).waitFor();
+  await page.locator(".sale-row", { hasText: "Zz sjælden" }).waitFor();
+  assert.equal(await page.locator(".sale-row").count(), 1);
+  await page.locator(".notice", { hasText: "Zz sjælden was scanned while the receipt was being issued, and is on the next sale." }).waitFor();
+  const [r] = (await ipc("receipts_list", { search: "", limit: 1, offset: 0 })).receipts;
+  assert.deepEqual(r.lines.map((l) => l.name), ["Mælk"]);
+  await page.unroute("**/ipc/sale_create");
+  // When issuing fails, everything is still on the sale.
+  await page.getByRole("button", { name: "Next sale" }).click();
+  let refuse;
+  const second = new Promise((r) => (refuse = r));
+  await page.route("**/ipc/sale_create", async (r) => (await second, r.fulfill({ status: 400, json: { kind: "internal", message: "The disk is full.", field: null } })));
+  await page.getByRole("button", { name: "Issue receipt" }).click();
+  for (const c of code) await page.keyboard.press(c);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  refuse();
+  await page.getByText("The disk is full.").waitFor();
+  assert.equal(await page.locator(".sale-row .stepper input").inputValue(), "2");
+  await page.unroute("**/ipc/sale_create");
+});
+
+await check("R15: only the first print of a sale is a new sale", async () => {
+  const prints = [];
+  let answer = { status: 400, json: { kind: "printer", message: "No printer answered.", field: null } };
+  await page.route("**/ipc/receipt_print", (r) => (prints.push(r.request().postDataJSON().new_sale), r.fulfill(answer)));
+  await ipc("settings_update", { receipt_printer: { connection: { type: "network", host: "127.0.0.1", port: 9 }, cut: true, open_drawer: true }, auto_print: true });
+  await fresh();
+  await sell("Mælk");
+  await page.locator(".sale-row").waitFor();
+  await page.getByRole("button", { name: "Issue receipt" }).click();
+  await page.getByText("No printer answered.").waitFor();
+  answer = { json: {} };
+  const button = page.locator(".issued .actions button").nth(1);
+  await button.click();
+  await page.getByText("Receipt printed").waitFor();
+  await button.click();
+  await until("three prints", () => prints.length === 3);
+  // Coming back to Sell prints nothing by itself.
+  await nav("Receipts");
+  await page.locator(".receipt-row").first().click();
+  await page.locator(".pane").getByRole("button", { name: "Print" }).click();
+  await until("four prints", () => prints.length === 4);
+  await nav("Sell");
+  await page.getByRole("heading", { name: /issued/ }).waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(prints, [true, true, false, false]);
+  await page.unroute("**/ipc/receipt_print");
+  await ipc("settings_update", { clear_receipt_printer: true, auto_print: false });
 });
 
 await done();

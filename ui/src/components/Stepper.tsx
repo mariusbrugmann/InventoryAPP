@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { formatCount, parseCount } from "../lib/money";
 import { Icon } from "./Icon";
 
@@ -27,15 +27,20 @@ export function Stepper(p: {
   tabbable?: boolean;
   inputRef?: { current: HTMLInputElement | null };
 }) {
+  /** Typed by a person, not just shown for editing. */
+  const edited = useRef(false);
   const [typed, setTyped] = useState<string | null>(null);
   const tab = p.tabbable === false ? -1 : undefined;
   /** False when what was typed is not a count to use. */
   const commit = (): boolean => {
     if (typed === null) return true;
+    const mine = edited.current;
+    edited.current = false;
     const n = parseCount(typed);
     setTyped(null);
     if (n === null || (p.min !== undefined && n < p.min)) return false;
-    if (n !== p.value) p.onSet(n);
+    // Also when it matches: someone counted, and the number shown may be old.
+    if (mine) p.onSet(n);
     return true;
   };
   return (
@@ -54,7 +59,11 @@ export function Stepper(p: {
           setTyped(String(p.value));
           selectSoon(e.currentTarget);
         }}
-        onInput={(e) => setTyped(e.currentTarget.value)}
+        onInput={(e) => {
+          // A scanner's digits are taken back by script; that is not a count someone typed.
+          edited.current = e.isTrusted || e.currentTarget.value !== String(p.value);
+          setTyped(e.currentTarget.value);
+        }}
         onBlur={() => void commit()}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
@@ -67,6 +76,7 @@ export function Stepper(p: {
             // The first Esc takes back what was typed; the next one means the screen.
             e.preventDefault();
             e.stopPropagation();
+            edited.current = false;
             setTyped(String(p.value));
             selectSoon(e.currentTarget);
           }

@@ -243,6 +243,7 @@ const handlers: Handlers = {
   },
   item_archive: ({ id }) => ((items = items.filter((i) => i.id !== id)), {}),
   stock_adjust: ({ item_id, delta, reason }) => adjust(find(item_id), delta, reason),
+  stock_count: ({ item_id, quantity }) => adjust(find(item_id), quantity - find(item_id).quantity, "count"),
   stock_history: ({ id }) => history.get(id) as never,
   barcode_lookup: async ({ code }) => {
     if (!settings.lookup_enabled) return { status: "disabled" };

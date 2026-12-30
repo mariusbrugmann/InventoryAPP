@@ -6,7 +6,7 @@ export interface Page<T> {
 }
 
 /** A long list that loads the parts someone looks at. */
-export class PagedList<T extends { id: string }> {
+export class PagedList<T extends { id: string }, P extends Page<T> = Page<T>> {
   readonly total = signal<number | null>(null);
   readonly error = signal<unknown>(null);
   /** Changes whenever rows do; read it to re-render. */
@@ -21,8 +21,10 @@ export class PagedList<T extends { id: string }> {
   private to = 0;
 
   constructor(
-    private readonly load: (offset: number, limit: number) => Promise<Page<T>>,
+    private readonly load: (offset: number, limit: number) => Promise<P>,
     private readonly size = 100,
+    /** Called with answers that are used, not with those a newer request has overtaken. */
+    private readonly accepted: (page: P) => void = () => {},
   ) {}
 
   at(i: number): T | undefined {
@@ -60,6 +62,7 @@ export class PagedList<T extends { id: string }> {
       this.pages = new Map(got.map(([p, page]) => [p, page.rows]));
       this.total.value = got[0]?.[1].total ?? 0;
       this.error.value = null;
+      for (const [, page] of got) this.accepted(page);
       this.version.value++;
       if (fromTop) this.starts.value++;
       this.show(this.from, this.to);
@@ -94,6 +97,7 @@ export class PagedList<T extends { id: string }> {
       this.pages.set(p, page.rows);
       this.total.value = page.total;
       this.error.value = null;
+      this.accepted(page);
       this.version.value++;
     } catch (e) {
       if (gen === this.generation) this.error.value = e;

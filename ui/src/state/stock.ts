@@ -2,7 +2,7 @@
 import { batch, computed, effect, signal, type Signal } from "@preact/signals";
 import { call, errorText, type FilterCounts, type InventoryFilter, type InventoryQuery, type InventorySort, type Item, type StockReason } from "../ipc/client";
 import { CountQueue } from "../lib/countQueue";
-import { PagedList } from "../lib/pagedList";
+import { PagedList, type Page } from "../lib/pagedList";
 import { dataVersion } from "./app";
 
 export const search = signal("");
@@ -35,15 +35,62 @@ const query = computed<Omit<InventoryQuery, "limit" | "offset">>(() => ({
 /** Counts up when a stock change was saved, so an older list answer cannot undo it. */
 let changes = 0;
 
-export const list: PagedList<Item> = new PagedList<Item>(async (offset, limit) => {
-  const asked = query.peek();
-  const before = changes;
-  let page = await call("inventory_list", { ...asked, limit, offset });
-  if (before !== changes) page = await call("inventory_list", { ...asked, limit, offset });
-  if (asked === query.peek()) counts.value = page.counts;
-  for (const item of page.items) queues.get(item.id)?.queue.observe(item.quantity);
-  return { rows: page.items, total: page.total };
-});
+interface ItemPage extends Page<Item> {
+  counts: FilterCounts;
+  askedAt: number;
+}
+
+export const list = new PagedList<Item, ItemPage>(
+  async (offset, limit) => {
+    const asked = { ...query.peek(), limit, offset };
+    const before = changes;
+    let askedAt = tick();
+    let page = await call("inventory_list", asked);
+    if (before !== changes) {
+      askedAt = tick();
+      page = await call("inventory_list", asked);
+    }
+    return { rows: page.items, total: page.total, counts: page.counts, askedAt };
+  },
+  100,
+  (page) => {
+    counts.value = page.counts;
+    for (const item of page.rows) observe(item, page.askedAt);
+  },
+);
+
+// ---- fresh items ----
+// Counts live as long as the app, so whoever fetches an item outside the list does it here.
+// Otherwise the pane would show, and people would correct, an old number.
+
+/** Orders requests and answers. */
+let clock = 0;
+const tick = (): number => ++clock;
+
+/** Takes the count of an item asked for at `askedAt`. False when something newer is known. */
+function observe(item: Item, askedAt: number): boolean {
+  const live = liveCount(item);
+  if (askedAt < live.asOf) return false;
+  live.asOf = askedAt;
+  live.queue.observe(item.quantity);
+  return true;
+}
+
+async function fresh<T extends Item | null>(ask: () => Promise<T>): Promise<T> {
+  const askedAt = tick();
+  const item = await ask();
+  if (item && observe(item, askedAt)) list.replace(item);
+  return item;
+}
+
+export const getItem = (id: string): Promise<Item> => fresh(() => call("item_get", { id }));
+export const itemByBarcode = (code: string): Promise<Item | null> => fresh(() => call("item_by_barcode", { code }));
+export async function findItems(search: string, limit: number): Promise<Item[]> {
+  const askedAt = tick();
+  const page = await call("inventory_list", { filter: "all", search, category: null, sort: "name", limit, offset: 0 });
+  for (const item of page.items) observe(item, askedAt);
+  return page.items;
+}
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 effect(() => {
@@ -88,10 +135,12 @@ export function refreshStock(): void {
   if (p?.kind === "item") void loadOpenItem(p.id);
 }
 
+let openTicket = 0;
 export async function loadOpenItem(id: string): Promise<void> {
   try {
-    const item = await call("item_get", { id });
-    if (isOpen(id)) openItem.value = item;
+    const ticket = ++openTicket;
+    const item = await getItem(id);
+    if (isOpen(id) && ticket === openTicket) openItem.value = item;
   } catch {
     if (isOpen(id)) closePane();
   }
@@ -132,7 +181,6 @@ export function closePane(): void {
 /** Puts a saved item everywhere it is shown. */
 export function itemSaved(item: Item): void {
   list.replace(item);
-  queues.get(item.id)?.queue.observe(item.quantity);
   if (isOpen(item.id)) openItem.value = item;
 }
 
@@ -142,6 +190,8 @@ interface Live {
   queue: CountQueue<Item>;
   value: Signal<number>;
   error: Signal<string | null>;
+  /** When the newest answer about it was asked for. */
+  asOf: number;
 }
 const queues = new Map<string, Live>();
 let countsTimer: ReturnType<typeof setTimeout> | undefined;
@@ -166,17 +216,25 @@ export function liveCount(item: Item): Live {
     const value = signal<number>(item.quantity);
     const error = signal<string | null>(null);
     const queue: CountQueue<Item> = new CountQueue<Item>(item.quantity, {
-      send: (delta, reason) => call("stock_adjust", { item_id: item.id, delta, reason, note: null }),
+      send: (c) =>
+        c.kind === "count"
+          ? call("stock_count", { item_id: item.id, quantity: c.quantity })
+          : call("stock_adjust", { item_id: item.id, delta: c.delta, reason: c.reason, note: null }),
       onChange: () => (value.value = queue.value),
       onSaved: (saved) => {
         changes++;
+        (live as Live).asOf = tick();
+        if (isOpen(item.id)) openTicket++; // an open item asked for earlier is older than this one
         error.value = null;
         itemSaved(saved);
         refreshCounts();
       },
-      onError: (e) => (error.value = `Count put back. ${errorText(e)}`),
+      onError: (e) => {
+        error.value = `Count put back. ${errorText(e)}`;
+        void getItem(item.id).catch(() => {}); // what it was may have changed meanwhile
+      },
     });
-    live = { queue, value, error };
+    live = { queue, value, error, asOf: 0 };
     queues.set(item.id, live);
   }
   return live;

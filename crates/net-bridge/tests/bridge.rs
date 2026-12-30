@@ -1,12 +1,17 @@
 //! A real server on loopback, spoken to by an HTTPS client that trusts its certificate.
 
 use std::borrow::Cow;
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use inv_core::{PhoneSession, ScanSource};
 use inv_net_bridge::{Asset, BridgeEvent, BridgeOptions, PhoneBridge};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
@@ -92,8 +97,13 @@ impl Fixture {
     fn route(&self, tail: &str) -> String {
         format!("/p/{}/{tail}", self.token)
     }
+    /// A new scan, with an id no other scan has.
     fn scan(&self, code: &str) -> (u16, Value) {
-        self.post(&self.route("scan"), &json!({ "code": code, "format": "ean_13" }))
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        self.scan_as(&format!("scan-{:08}", NEXT.fetch_add(1, Ordering::Relaxed)), code)
+    }
+    fn scan_as(&self, id: &str, code: &str) -> (u16, Value) {
+        self.post(&self.route("scan"), &json!({ "id": id, "code": code, "format": "ean_13" }))
     }
     fn scanned(&self) -> Vec<String> {
         let events = self.events.lock().unwrap();
@@ -192,12 +202,134 @@ fn a_phone_joins_and_its_scans_arrive_under_its_name() {
 }
 
 #[test]
-fn the_same_code_again_at_once_counts_once() {
+fn identical_products_sent_back_to_back_both_count() {
     let f = fixture();
-    for code in ["111", "111", "222"] {
-        assert_eq!(f.scan(code).0, 200);
+    for id in ["3f1c9a70-0001", "3f1c9a70-0002"] {
+        assert_eq!(f.scan_as(id, "111"), (200, json!({ "ok": true })));
     }
-    assert_eq!(f.scanned(), ["111", "222"]);
+    assert_eq!(f.scanned(), ["111", "111"]);
+}
+
+#[test]
+fn a_resend_after_a_lost_reply_counts_once_however_late() {
+    let f = fixture();
+    assert_eq!(f.scan_as("3f1c9a70-0001", "111").0, 200);
+    std::thread::sleep(Duration::from_millis(1600));
+    assert_eq!(f.scan_as("3f1c9a70-0001", "111"), (200, json!({ "ok": true })));
+    assert_eq!(f.scanned(), ["111"]);
+}
+
+#[test]
+fn a_scan_needs_a_well_formed_id() {
+    let f = fixture();
+    let scan = f.route("scan");
+    assert_eq!(f.post(&scan, &json!({ "code": "111" })).0, 400);
+    for id in [
+        String::new(),
+        "a".repeat(7),
+        "a".repeat(65),
+        "abcd_efgh".into(),
+        "abcd efgh".into(),
+        "ab\u{e9}defgh".into(),
+    ] {
+        assert_eq!(f.scan_as(&id, "111").0, 400, "{id:?}");
+    }
+    assert!(f.scanned().is_empty());
+    for id in ["a".repeat(8), "Z-9".repeat(21) + "x"] {
+        assert_eq!(f.scan_as(&id, "111").0, 200, "{id:?}");
+    }
+    assert_eq!(f.scanned().len(), 2);
+}
+
+#[test]
+fn a_rejected_scan_does_not_use_up_its_id() {
+    let f = fixture();
+    assert_eq!(f.scan_as("3f1c9a70-0001", "a\u{0}b").0, 400);
+    assert_eq!(f.scan_as("3f1c9a70-0001", "111").0, 200);
+    assert_eq!(f.scanned(), ["111"]);
+}
+
+/// Long enough for a loopback exchange, short enough to watch run out.
+const SHORT: Duration = Duration::from_millis(500);
+/// How long a test waits for the bridge to hang up before calling it stuck.
+const PATIENCE: Duration = Duration::from_secs(4);
+
+fn impatient_fixture() -> Fixture {
+    fixture_with(BridgeOptions { request_timeout: SHORT, ..options() })
+}
+
+impl Fixture {
+    fn tcp(&self) -> TcpStream {
+        let stream = TcpStream::connect(self.origin.trim_start_matches("https://")).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        stream
+    }
+
+    /// A TLS connection to write whatever we like into.
+    fn raw(&self) -> StreamOwned<ClientConnection, TcpStream> {
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(self.bridge.cert_pem().as_bytes()).unwrap()).unwrap();
+        let config = ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = ServerName::try_from("127.0.0.1").unwrap();
+        StreamOwned::new(ClientConnection::new(Arc::new(config), name).unwrap(), self.tcp())
+    }
+}
+
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// Everything sent until the other end hangs up; panics if it never does.
+fn until_hung_up(mut stream: impl Read) -> String {
+    let started = Instant::now();
+    let mut received = Vec::new();
+    if let Err(error) = stream.read_to_end(&mut received) {
+        assert!(
+            !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            "still connected: {error}"
+        );
+    }
+    assert!(started.elapsed() < PATIENCE);
+    String::from_utf8_lossy(&received).into_owned()
+}
+
+#[test]
+fn a_stalled_body_is_cut_off() {
+    let f = impatient_fixture();
+    let mut stream = f.raw();
+    write!(
+        stream,
+        "POST {} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{",
+        f.route("scan")
+    )
+    .unwrap();
+    assert!(until_hung_up(stream).starts_with("HTTP/1.1 408"));
+}
+
+#[test]
+fn an_idle_keep_alive_connection_is_closed() {
+    let f = impatient_fixture();
+    let mut stream = f.raw();
+    write!(stream, "GET {} HTTP/1.1\r\nHost: x\r\n\r\n", f.route("")).unwrap();
+    assert!(until_hung_up(stream).starts_with("HTTP/1.1 200"));
+}
+
+#[test]
+fn one_device_cannot_take_every_slot_and_slots_come_back() {
+    let f = impatient_fixture();
+    let held: Vec<TcpStream> = (0..8).map(|_| f.tcp()).collect();
+    let started = Instant::now();
+    until_hung_up(f.tcp());
+    assert!(started.elapsed() < SHORT, "the ninth connection should be refused at once");
+    for stream in held {
+        until_hung_up(stream);
+    }
+    assert_eq!(f.get(&f.route("")).status(), 200);
 }
 
 #[test]

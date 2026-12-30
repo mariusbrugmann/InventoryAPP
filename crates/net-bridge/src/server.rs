@@ -1,6 +1,7 @@
 //! The TLS accept loop, on a runtime and thread of its own so callers stay blocking.
 
-use std::net::{SocketAddr, TcpListener};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -18,14 +19,20 @@ use crate::session::Shared;
 use crate::{http, net};
 
 const MAX_CONNECTIONS: usize = 64;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A browser opens up to six to one server.
+const MAX_CONNECTIONS_PER_DEVICE: usize = 8;
 
 pub struct Server {
     running: Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
 }
 
 impl Server {
-    pub fn spawn(listener: TcpListener, tls: Arc<ServerConfig>, shared: Arc<Shared>) -> ApiResult<Self> {
+    pub fn spawn(
+        listener: TcpListener,
+        tls: Arc<ServerConfig>,
+        shared: Arc<Shared>,
+        request_timeout: Duration,
+    ) -> ApiResult<Self> {
         listener.set_nonblocking(true).map_err(|_| net::cannot_listen())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -42,8 +49,9 @@ impl Server {
                 runtime.block_on(async {
                     let watched = shared.clone();
                     tokio::spawn(async move { watched.watch_expiry().await });
+                    let router = http::router(shared, request_timeout);
                     tokio::select! {
-                        () = accept(listener, TlsAcceptor::from(tls), http::router(shared)) => {}
+                        () = accept(listener, TlsAcceptor::from(tls), router, request_timeout) => {}
                         _ = stopped => {}
                     }
                 });
@@ -65,16 +73,19 @@ impl Server {
     }
 }
 
-async fn accept(listener: tokio::net::TcpListener, tls: TlsAcceptor, router: Router) {
+async fn accept(listener: tokio::net::TcpListener, tls: TlsAcceptor, router: Router, timeout: Duration) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let devices = Devices::default();
     loop {
         let Ok(slot) = slots.clone().acquire_owned().await else { return };
         match listener.accept().await {
             Ok((stream, peer)) => {
+                // Refusing drops the stream, which hangs up.
+                let Some(share) = Share::claim(&devices, peer.ip()) else { continue };
                 let (tls, router) = (tls.clone(), router.clone());
                 tokio::spawn(async move {
-                    serve(stream, peer, tls, router).await;
-                    drop(slot);
+                    serve(stream, peer, tls, router, timeout).await;
+                    drop((slot, share));
                 });
             }
             // Out of file handles and the like: wait rather than spin.
@@ -83,14 +94,48 @@ async fn accept(listener: tokio::net::TcpListener, tls: TlsAcceptor, router: Rou
     }
 }
 
-async fn serve(stream: TcpStream, peer: SocketAddr, tls: TlsAcceptor, router: Router) {
-    let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await else {
+/// Open connections per address.
+type Devices = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+/// One of a device's connections, given back on drop.
+struct Share {
+    devices: Devices,
+    ip: IpAddr,
+}
+
+impl Share {
+    fn claim(devices: &Devices, ip: IpAddr) -> Option<Self> {
+        let mut open = devices.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = open.entry(ip).or_insert(0);
+        (*count < MAX_CONNECTIONS_PER_DEVICE).then(|| {
+            *count += 1;
+            Self { devices: devices.clone(), ip }
+        })
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        let mut open = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = open.get_mut(&self.ip) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.ip);
+            }
+        }
+    }
+}
+
+async fn serve(stream: TcpStream, peer: SocketAddr, tls: TlsAcceptor, router: Router, timeout: Duration) {
+    let Ok(Ok(stream)) = tokio::time::timeout(timeout, tls.accept(stream)).await else {
         return;
     };
     let service = TowerToHyperService::new(router.layer(Extension(peer)));
     // A phone dropping off the Wi-Fi mid-request is normal and needs no report.
     let _ = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
+        // Also runs while a kept-alive connection waits for its next request.
+        .header_read_timeout(timeout)
         .serve_connection(TokioIo::new(stream), service)
         .await;
 }

@@ -195,7 +195,7 @@ function ReceiptPane({ receipt, onClose }: { receipt: Receipt; onClose: () => vo
             busyLabel="Printing"
             onClick={() =>
               run(async () => {
-                await call("receipt_print", { id: receipt.id });
+                await call("receipt_print", { id: receipt.id, new_sale: false });
                 return "Receipt printed";
               })
             }

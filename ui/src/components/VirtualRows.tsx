@@ -6,7 +6,7 @@ const OVERSCAN = 6;
 
 /** Draws only the rows on screen. Every row is `rowHeight` tall. */
 export function VirtualRows<T extends { id: string }>(p: {
-  list: PagedList<T>;
+  list: Pick<PagedList<T>, "at" | "show" | "total" | "version" | "starts">;
   rowHeight: number;
   label: string;
   id: string;

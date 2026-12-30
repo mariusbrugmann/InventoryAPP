@@ -1,7 +1,8 @@
 // The sale being rung up. Lives outside the screen, so looking something up loses nothing.
 import { computed, effect, signal } from "@preact/signals";
-import { call, type Item, type PaymentMethod, type Receipt } from "../ipc/client";
+import type { Item, PaymentMethod, Receipt } from "../ipc/client";
 import { currency, settings } from "./app";
+import { getItem } from "./stock";
 import { formatPlain, parseMoney } from "../lib/money";
 
 export interface Line {
@@ -40,7 +41,7 @@ effect(() => {
   lines.value = open.map((l) => ({ ...l, price: "" }));
   for (const l of open)
     if (parseMoney(l.price, before) === l.item.price_minor)
-      void call("item_get", { id: l.item.id }).then(
+      void getItem(l.item.id).then(
         (item) => {
           lines.value = lines.value.map((x) =>
             x.item.id === item.id ? { ...x, item, price: x.price || formatPlain(item.price_minor, now) } : x,
@@ -50,26 +51,56 @@ effect(() => {
       );
 });
 
+const plus = (to: Line[], add: Line): Line[] =>
+  to.some((l) => l.item.id === add.item.id)
+    ? to.map((l) => (l.item.id === add.item.id ? { ...l, item: add.item, quantity: l.quantity + add.quantity } : l))
+    : [...to, add];
+
+/** What was scanned while a receipt is being issued. That receipt no longer changes. */
+let held: Line[] | null = null;
+
 export function addLine(item: Item, price: string): void {
+  const line = { item, quantity: 1, price };
+  if (held) {
+    held = plus(held, line);
+    return;
+  }
   issued.value = null;
   lastLine.value = item.id;
-  const at = lines.value.findIndex((l) => l.item.id === item.id);
-  lines.value =
-    at < 0
-      ? [...lines.value, { item, quantity: 1, price }]
-      : lines.value.map((l, i) => (i === at ? { ...l, item, quantity: l.quantity + 1 } : l));
+  lines.value = plus(lines.value, line);
 }
 
+/** Issues what is on the sale now. Returns the names that went to the next sale, or null when one is already on its way. */
+export async function issueSale(create: (lines: Line[], note: string) => Promise<Receipt>): Promise<string[] | null> {
+  if (held) return null;
+  held = [];
+  const sentNote = note.peek();
+  try {
+    const receipt = await create(lines.peek(), sentNote.trim());
+    const next: Line[] = held;
+    lines.value = next;
+    if (note.peek() === sentNote) note.value = "";
+    lastLine.value = next.at(-1)?.item.id ?? null;
+    print.value = "none";
+    issued.value = receipt;
+    return next.map((l) => l.item.name);
+  } catch (e) {
+    lines.value = (held as Line[]).reduce(plus, lines.peek());
+    throw e;
+  } finally {
+    held = null;
+  }
+}
+
+/** Printing of the receipt just issued. Kept here, so coming back to Sell does not print it again. */
+export const print = signal<"none" | "sending" | "failed" | "done">("none");
+
 export function changeLine(id: string, change: Partial<Pick<Line, "quantity" | "price">>): void {
+  if (held) return;
   lines.value = lines.value.map((l) => (l.item.id === id ? { ...l, ...change } : l));
 }
 
 export function removeLine(id: string): void {
+  if (held) return;
   lines.value = lines.value.filter((l) => l.item.id !== id);
-}
-
-export function clearSale(): void {
-  lines.value = [];
-  note.value = "";
-  lastLine.value = null;
 }

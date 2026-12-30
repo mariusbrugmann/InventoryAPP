@@ -1,5 +1,6 @@
 //! One pairing: its secrets, its lifetime and the phones that joined.
 
+use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -9,7 +10,8 @@ use inv_core::{now_ms, ApiResult, PhoneSession, Scan, ScanSource};
 use crate::{qr, secret, Asset, BridgeEvent, EventSink};
 
 const MAX_WRONG_CODES: u32 = 5;
-const DUPLICATE_WINDOW: Duration = Duration::from_millis(1500);
+/// Far more than a phone could have waiting to be resent.
+const REMEMBERED_SCANS: usize = 10_000;
 const MAX_PHONES: usize = 8;
 const MAX_NAME_CHARS: usize = 40;
 const UNNAMED: &str = "Phone";
@@ -25,7 +27,7 @@ pub struct Session {
     wrong_codes: u32,
     ended: bool,
     phones: Vec<(IpAddr, String)>,
-    recent: Vec<(IpAddr, String, Instant)>,
+    seen: SeenIds,
 }
 
 pub enum Pairing {
@@ -50,7 +52,7 @@ impl Session {
             wrong_codes: 0,
             ended: false,
             phones: Vec::new(),
-            recent: Vec::new(),
+            seen: SeenIds::default(),
         };
         session.extend();
         Ok(session)
@@ -98,15 +100,12 @@ impl Session {
         }
     }
 
-    /// `None` when this phone sent the same code a moment ago.
-    pub fn scan(&mut self, phone: IpAddr, code: &str) -> Option<Scan> {
+    /// `None` when this scan has arrived before: the phone resends one whose answer it lost.
+    pub fn scan(&mut self, phone: IpAddr, id: &str, code: &str) -> Option<Scan> {
         self.extend();
-        let now = Instant::now();
-        self.recent.retain(|(_, _, at)| now.duration_since(*at) < DUPLICATE_WINDOW);
-        if self.recent.iter().any(|(ip, seen, _)| *ip == phone && seen == code) {
+        if !self.seen.insert(id) {
             return None;
         }
-        self.recent.push((phone, code.to_owned(), now));
         let device = self.phones.iter().find(|(ip, _)| *ip == phone).map_or(UNNAMED, |(_, name)| name);
         Some(Scan {
             code: code.to_owned(),
@@ -124,6 +123,29 @@ impl Session {
             expires_at: self.expires_at,
             phones: self.phones.iter().map(|(_, name)| name.clone()).collect(),
         }
+    }
+}
+
+/// The latest scan ids, oldest forgotten first.
+#[derive(Default)]
+struct SeenIds {
+    known: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl SeenIds {
+    /// False if the id was already there.
+    fn insert(&mut self, id: &str) -> bool {
+        if !self.known.insert(id.to_owned()) {
+            return false;
+        }
+        self.order.push_back(id.to_owned());
+        if self.order.len() > REMEMBERED_SCANS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.known.remove(&oldest);
+            }
+        }
+        true
     }
 }
 
@@ -185,5 +207,21 @@ impl Shared {
             }
             tokio::time::sleep_until(deadline.into()).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_latest_scan_ids_are_remembered() {
+        let mut seen = SeenIds::default();
+        for n in 0..=REMEMBERED_SCANS {
+            assert!(seen.insert(&n.to_string()));
+        }
+        assert!(!seen.insert("1"), "still within the limit");
+        assert!(seen.insert("0"), "the oldest was forgotten");
+        assert_eq!((seen.known.len(), seen.order.len()), (REMEMBERED_SCANS, REMEMBERED_SCANS));
     }
 }

@@ -1,7 +1,7 @@
 // The page a phone opens after scanning the pairing code. Plain DOM, no framework.
 import { prepareZXingModule, readBarcodes, type ReaderOptions } from "zxing-wasm/reader";
 import wasmUrl from "zxing-wasm/reader/zxing_reader.wasm?url";
-import { Agreement, Outbox, type Reading, type SendResult } from "./reader";
+import { Agreement, newId, Outbox, type PhoneScan, type Reading, type SendResult } from "./reader";
 
 interface Detector {
   detect(source: CanvasImageSource | ImageBitmap): Promise<Array<{ rawValue: string; format: string }>>;
@@ -60,13 +60,13 @@ async function post(path: string, body: unknown): Promise<SendResult> {
 let lastAnswer = Date.now();
 const LOST_MS = 8000;
 
-const outbox = new Outbox<Reading>(
-  (r) => post("scan", r),
+const outbox = new Outbox<PhoneScan>(
+  (s) => post("scan", s),
   (waiting, last) => {
     if (last === "ended") return end();
     if (last === "refused") return say("The PC could not use this code. Try another barcode on the item.", "bad");
     if (last === "retry" && Date.now() - lastAnswer > LOST_MS)
-      return say("The PC does not answer. If scanning was stopped there, make a new code under Phone and scan it.", "bad");
+      return say(GONE, "bad");
     if (last === "retry")
       return say(`No contact with the PC. ${waiting === 1 ? "This scan is" : `${waiting} scans are`} sent when it is back.`, "warn");
     say(waiting ? `Sending, ${waiting} left` : "Sent to the PC", "ok");
@@ -82,14 +82,28 @@ function phoneName(): string {
   return model && model.length > 2 ? model : /Android/.test(ua) ? "Android phone" : "Phone";
 }
 
-async function hello(): Promise<void> {
-  for (let wait = 500; ; wait = Math.min(wait * 2, 5000)) {
-    const r = await post("hello", { name: phoneName() });
-    if (r === "ended") return end();
-    if (r !== "retry") return;
-    if (!codeText.textContent) say("No contact with the PC. Check that the phone is on the same Wi-Fi.", "warn");
-    await new Promise((x) => setTimeout(x, wait));
+const GONE = "The PC does not answer. If scanning was stopped there, make a new code under Phone and scan it.";
+const CHECK_MS = 4000;
+let greeting: ReturnType<typeof setTimeout> | undefined;
+let lost = false;
+
+/** Says who this is, then keeps asking whether the PC is still there. It does not keep the session alive. */
+async function hello(wait = 500): Promise<void> {
+  clearTimeout(greeting);
+  greeting = undefined;
+  const r = await post("hello", { name: phoneName() });
+  if (outbox.ended) return;
+  if (r === "ended") return end();
+  if (r !== "retry") {
+    if (lost && !outbox.waiting) say("Back in contact with the PC", "ok");
+    lost = false;
+  } else if (!outbox.waiting) {
+    lost = true;
+    if (Date.now() - lastAnswer > LOST_MS) say(GONE, "bad");
+    else if (!codeText.textContent) say("No contact with the PC. Check that the phone is on the same Wi-Fi.", "warn");
   }
+  if (document.hidden || greeting) return;
+  greeting = setTimeout(() => void hello(Math.min(wait * 2, CHECK_MS)), r === "retry" ? wait : CHECK_MS);
 }
 
 function end(): void {
@@ -132,7 +146,7 @@ function accept(r: Reading): void {
   main.classList.add("hit");
   clearTimeout(hitTimer);
   hitTimer = setTimeout(() => main.classList.remove("hit"), 350);
-  outbox.add(r);
+  outbox.add({ id: newId(), code: r.code, format: r.format });
 }
 
 // ---- reading ----

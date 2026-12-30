@@ -4,12 +4,12 @@ import { Icon, Mark } from "../components/Icon";
 import { ShelfLabel } from "../components/ShelfLabel";
 import { Stepper } from "../components/Stepper";
 import { VirtualRows } from "../components/VirtualRows";
-import { call, errorText, type InventoryFilter, type InventorySort, type Item } from "../ipc/client";
+import { errorText, type InventoryFilter, type InventorySort, type Item } from "../ipc/client";
 import { formatCount, formatMoney } from "../lib/money";
 import { currency, say } from "../state/app";
 import { scannerTyping, useScans } from "../state/scans";
 import {
-  bump, categories, category, counts, cursor, filter, list, liveCount, pane, search, setCount, shopIsEmpty, showAdd, showItem, sort,
+  bump, categories, category, counts, cursor, filter, itemByBarcode, list, liveCount, pane, search, setCount, shopIsEmpty, showAdd, showItem, sort,
 } from "../state/stock";
 import { AddItem } from "./AddItem";
 import { ItemPane } from "./ItemPane";
@@ -49,7 +49,7 @@ export function Stock() {
 
   useScans(async (code) => {
     try {
-      const item = await call("item_by_barcode", { code });
+      const item = await itemByBarcode(code);
       if (item) await open(item);
       else {
         await add(code);

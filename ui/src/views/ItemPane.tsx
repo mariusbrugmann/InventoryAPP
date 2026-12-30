@@ -10,7 +10,7 @@ import { formatWhen } from "../lib/dates";
 import { parseCount, parseMoney } from "../lib/money";
 import { currency, openSettings, store } from "../state/app";
 import { draftField, draftOf, forDecimals, readDraft, type Draft, type DraftErrors } from "../state/draft";
-import { bump, closePane, itemSaved, liveCount, loadCategories, openItem, refreshStock, setCount, wantsCount } from "../state/stock";
+import { bump, closePane, itemSaved, liveCount, loadCategories, loadOpenItem, openItem, refreshStock, setCount, wantsCount } from "../state/stock";
 import { useFaultFocus } from "./faults";
 import { guardPane, leavePane } from "./leave";
 
@@ -79,6 +79,7 @@ function Editor({ item }: { item: Item }) {
       setDraft(clean);
       drafts.delete(item.id);
       itemSaved(next);
+      void loadOpenItem(next.id);
       void loadCategories();
       return true;
     } catch (e) {

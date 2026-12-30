@@ -2,10 +2,12 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
@@ -18,6 +20,7 @@ use crate::{pages, BridgeEvent};
 
 const MAX_BODY_BYTES: usize = 4096;
 const MAX_CODE_CHARS: usize = 256;
+const ID_CHARS: std::ops::RangeInclusive<usize> = 8..=64;
 /// `wasm-unsafe-eval` and `blob:` are for the camera and the barcode decoder.
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; \
@@ -26,7 +29,7 @@ const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob
 type Bridge = State<Arc<Shared>>;
 type Peer = Extension<SocketAddr>;
 
-pub fn router(shared: Arc<Shared>) -> Router {
+pub fn router(shared: Arc<Shared>, request_timeout: Duration) -> Router {
     Router::new()
         .route("/", get(code_form))
         .route("/pair", post(pair))
@@ -37,6 +40,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/p/{token}/scan", post(scan))
         .fallback(async || gone())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn_with_state(request_timeout, time_limit))
         .layer(axum::middleware::map_response(harden))
         .with_state(shared)
 }
@@ -48,6 +52,14 @@ async fn harden(mut response: Response) -> Response {
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
+}
+
+/// Covers reading the body, which the handlers' extractors wait for.
+async fn time_limit(State(limit): State<Duration>, request: Request, next: Next) -> Response {
+    tokio::time::timeout(limit, next.run(request)).await.unwrap_or_else(|_| {
+        // The rest of the body may never come, so the connection is of no further use.
+        (StatusCode::REQUEST_TIMEOUT, [(header::CONNECTION, "close")]).into_response()
+    })
 }
 
 fn gone() -> Response {
@@ -138,6 +150,13 @@ fn serve_asset(shared: &Shared, token: &str, path: &str) -> Response {
 }
 
 #[derive(Deserialize)]
+struct ScanBody {
+    /// Chosen by the phone, once per scan, and repeated when it resends.
+    id: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
 struct HelloBody {
     name: String,
 }
@@ -175,17 +194,23 @@ async fn scan(
     if !shared.lock().admits(&token) {
         return gone();
     }
-    let CodeBody { code } = match read_json(&headers, &body) {
+    let ScanBody { id, code } = match read_json(&headers, &body) {
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
+    let well_formed_id =
+        ID_CHARS.contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let code = code.trim();
-    if code.is_empty() || code.chars().count() > MAX_CODE_CHARS || code.chars().any(char::is_control) {
+    if !well_formed_id
+        || code.is_empty()
+        || code.chars().count() > MAX_CODE_CHARS
+        || code.chars().any(char::is_control)
+    {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let (scan, snapshot) = {
         let mut session = shared.lock();
-        let scan = session.scan(peer.ip(), code);
+        let scan = session.scan(peer.ip(), &id, code);
         (scan, session.snapshot())
     };
     // The expiry moved, so the computer's countdown has to hear about it.

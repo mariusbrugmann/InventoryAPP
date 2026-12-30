@@ -44,11 +44,17 @@ pub struct BridgeOptions {
     pub preferred_port: u16,
     /// How long a pairing lasts without a scan.
     pub lifetime: Duration,
+    /// How long a connection may take to send a request, or sit idle between two.
+    pub request_timeout: Duration,
 }
 
 impl Default for BridgeOptions {
     fn default() -> Self {
-        Self { preferred_port: 47800, lifetime: Duration::from_secs(10 * 60) }
+        Self {
+            preferred_port: 47800,
+            lifetime: Duration::from_secs(10 * 60),
+            request_timeout: Duration::from_secs(10),
+        }
     }
 }
 
@@ -76,7 +82,7 @@ impl PhoneBridge {
         let port = net::port_of(&listener)?;
         let session = Session::new(ip, port, options.lifetime)?;
         let shared = Arc::new(Shared::new(session, assets, on_event));
-        let server = Server::spawn(listener, identity.tls, shared.clone())?;
+        let server = Server::spawn(listener, identity.tls, shared.clone(), options.request_timeout)?;
         Ok(Self { shared, server, cert_pem: identity.cert_pem })
     }
 

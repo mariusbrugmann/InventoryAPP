@@ -1,6 +1,7 @@
 // Scans with the phone page through a pretend camera, against a running dev host.
 //   BASE=http://127.0.0.1:4790 node dev/phone.mjs <work folder>
 // The camera films the shelf label the app itself draws, so this also proves its bars read.
+import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright");
@@ -49,17 +50,19 @@ const phoneBrowser = (...args) => chromium.launch({ args: ["--use-fake-device-fo
 const { url } = await ipc("phone_start");
 const local = new URL(url);
 local.hostname = "127.0.0.1";
-const newPhone = async (browser, permissions) => {
+const sent = [];
+const newPhone = async (browser, permissions, prepare = () => {}) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, permissions });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("PAGE ERROR", e.message));
-  page.on("console", (m) => m.type() === "error" && !/ERR_CONNECTION_REFUSED|404/.test(m.text()) && console.log("console:", m.text()));
+  page.on("console", (m) => m.type() === "error" && !/ERR_CONNECTION_REFUSED|ERR_FAILED|404/.test(m.text()) && console.log("console:", m.text()));
+  prepare(page);
   await page.goto(local.href);
   return page;
 };
 
 const live = await phoneBrowser("--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${dir}/camera.y4m`);
-const phone = await newPhone(live, ["camera"]);
+const phone = await newPhone(live, ["camera"], (page) => page.on("request", (r) => r.url().endsWith("/scan") && sent.push(r.postDataJSON())));
 await phone.locator("#code", { hasText: EAN }).waitFor({ timeout: 15000 });
 await phone.locator("#status", { hasText: "Sent to the PC" }).waitFor();
 await phone.screenshot({ path: `${dir}/phone-live.png` });
@@ -67,6 +70,10 @@ console.log("ok   live camera reads the app's own shelf label");
 await app.locator(".topbar").getByRole("button", { name: "1 phone" }).waitFor();
 await app.screenshot({ path: `${dir}/desk.png` });
 console.log("ok   the app shows the phone and took the scan");
+await phone.waitForTimeout(5000);
+assert.equal(sent.length, 1, "held still, it counts once");
+assert.match(sent[0].id, /^[A-Za-z0-9-]{8,64}$/);
+console.log("ok   held still for five seconds it counts once");
 
 const refused = await phoneBrowser();
 const still = await newPhone(refused, []);
@@ -76,10 +83,32 @@ await still.locator("#code", { hasText: EAN }).waitFor();
 await still.screenshot({ path: `${dir}/phone-photo.png` });
 console.log("ok   camera refused: a photo works");
 
+// Two of the same thing, right after each other, and one answer that gets lost on the way back.
+await app.locator(".topbar").getByRole("button", { name: "Sell", exact: true }).click();
+await app.getByRole("main", { name: "Sell" }).waitFor();
+const twice = [];
+let lose = true;
+await still.route("**/scan", async (r) => {
+  twice.push(r.request().postDataJSON().id);
+  const answer = await r.fetch();
+  if (lose) return (lose = false), r.abort();
+  return r.fulfill({ response: answer });
+});
+for (let i = 0; i < 2; i++) {
+  await still.locator("#file").setInputFiles(`${dir}/label.png`);
+  await still.locator("#status", { hasText: "Sent to the PC" }).waitFor();
+}
+await app.waitForTimeout(500);
+assert.equal(twice.length, 3);
+assert.equal(twice[0], twice[1], "a resend keeps its id");
+assert.notEqual(twice[1], twice[2]);
+assert.equal(await app.locator(".sale-row .stepper input").inputValue(), "2");
+console.log("ok   two of the same count twice, a resend does not");
+
 await ipc("phone_stop");
 await phone.locator("#status", { hasText: "The PC does not answer" }).waitFor({ timeout: 20000 });
 console.log("ok   the phone says when the PC is gone");
-await phone.route("**/scan", (r) => r.fulfill({ status: 404, body: "{}" }));
+await phone.route("**/hello", (r) => r.fulfill({ status: 404, body: "{}" }));
 await phone.locator('main[data-state="ended"]').waitFor({ timeout: 10000 });
 console.log("ok   the phone says when the session has ended");
 await phone.screenshot({ path: `${dir}/phone-ended.png` });
